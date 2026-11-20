@@ -26,9 +26,11 @@ KEEP_RELEASES="${KEEP_RELEASES:-5}"
 KEEP_BACKUPS="${KEEP_BACKUPS:-10}"
 MIGRATION="${MIGRATION:-src/main/resources/db/migration-v2.sql}"
 RECORD_CATEGORY_MIGRATION="${RECORD_CATEGORY_MIGRATION:-src/main/resources/db/migration-v13-plan-to-todo.sql}"
+TAROT_MIGRATION="src/main/resources/db/migration-v14-tarot-v2.sql"
 RECORD_SELECTIVE_INDEX_MIGRATION="${RECORD_SELECTIVE_INDEX_MIGRATION:-src/main/resources/db/migration-v18-record-selective-index.sql}"
 LEDGER_MIGRATION="src/main/resources/db/migration-v19-ledger.sql"
 LEDGER_PLANNING_MIGRATION="src/main/resources/db/migration-v20-ledger-planning.sql"
+AI_USAGE_MIGRATION="src/main/resources/db/migration-v21-ai-usage.sql"
 ENV_FILE="$MIRROR_HOME/shared/backend.env"
 
 log() { printf '\n\033[1;34m[%s]\033[0m %s\n' "$(date '+%F %T')" "$*"; }
@@ -36,6 +38,7 @@ die() { printf '\n\033[1;31m✗ %s\033[0m\n' "$*" >&2; exit 1; }
 
 # ---------- 0. 前置检查 ----------
 [[ -f "$LEDGER_MIGRATION" && -f "$LEDGER_PLANNING_MIGRATION" ]] || die "缺少记账 v19/v20 迁移"
+[[ -f "$TAROT_MIGRATION" && -f "$AI_USAGE_MIGRATION" ]] || die "缺少塔罗 v14 或 AI 用量 v21 迁移"
 [[ -f "$ENV_FILE" ]] || die "缺 $ENV_FILE —— 先跑 deploy/init-server.sh 并填密钥"
 JAR="$(ls -1 target/*.jar 2>/dev/null | grep -v '\.original$' | head -n1 || true)"
 [[ -n "$JAR" ]] || die "target/ 下没有可执行 jar，先执行 ./mvnw -B package"
@@ -168,13 +171,16 @@ if [[ -f "$MIGRATION" || -f "$RECORD_CATEGORY_MIGRATION" || -f "$RECORD_SELECTIV
   psql "$PG_URI" -U "$DB_USER_V" -v ON_ERROR_STOP=1 -q -f "$RECORD_CATEGORY_MIGRATION" >/dev/null \
     || die "计划→待办迁移失败 —— 已中止发布，代码未切换、服务未重启"
   log "记录分类已同步：$RECORD_CATEGORY_MIGRATION"
+  psql "$PG_URI" -U "$DB_USER_V" --single-transaction -v ON_ERROR_STOP=1 -q -f "$TAROT_MIGRATION" >/dev/null \
+    || die "塔罗迁移失败，停止发布"
+  log "塔罗正逆位已同步：$TAROT_MIGRATION"
   psql "$PG_URI" -U "$DB_USER_V" --single-transaction -v ON_ERROR_STOP=1 -q -f "$RECORD_SELECTIVE_INDEX_MIGRATION" >/dev/null \
     || die "选择性索引 v18 迁移失败 —— 已中止发布，代码未切换、服务未重启"
   log "选择性索引已同步：$RECORD_SELECTIVE_INDEX_MIGRATION（保留旧数据授权、向量与版本）"
-  for ledger_migration in "$LEDGER_MIGRATION" "$LEDGER_PLANNING_MIGRATION"; do
-    psql "$PG_URI" -U "$DB_USER_V" --single-transaction -v ON_ERROR_STOP=1 -q -f "$ledger_migration" >/dev/null \
-      || die "记账迁移失败 —— 已中止发布"
-    log "记账已同步：$ledger_migration"
+  for migration in "$LEDGER_MIGRATION" "$LEDGER_PLANNING_MIGRATION" "$AI_USAGE_MIGRATION"; do
+    psql "$PG_URI" -U "$DB_USER_V" --single-transaction -v ON_ERROR_STOP=1 -q -f "$migration" >/dev/null \
+      || die "迁移失败：$migration"
+    log "迁移已同步：$migration"
   done
 else
   log "跳过迁移（未找到 $MIGRATION）"
