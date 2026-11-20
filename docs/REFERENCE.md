@@ -130,3 +130,7 @@ AI 发起写入使用 `ledger.create` 操作卡，Graph 查询使用 `ledger_sum
 
 
 提交信息含 `[skip deploy]` 时，发布脚本在创建发布目录、执行迁移、同步代码或重启服务之前退出。用于只推送代码的同步提交。需要发布该版本时，后续提交不带此标记再走正常发布流程。
+
+## Android 客户端来源
+
+Android Capacitor 客户端从 `https://localhost` 发起跨域 API 请求，使用现有 Bearer Token。Spring 的 CORS 路径相对于 `/api` 上下文，允许预检并向客户端暴露导出的 `Content-Disposition`。若网关终止 TLS，配置后端的 `MIRROR_WEB_ORIGIN` 为 H5 的公开来源，包含协议与非默认端口。
