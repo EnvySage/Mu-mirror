@@ -31,16 +31,13 @@ The role script revokes inherited memberships and broad schema/table/sequence gr
 
 The existing `deploy/backend-release.sh` performs a database dump before its selected migration. Apply the numbered migrations in order; the script accepts one `MIGRATION` file per run, so select the required file explicitly for each step. The release script rolls back the application symlink on health failure; it deliberately does not roll back schema or user data.
 
-## Engine configuration and order
+## Graph-only release order
 
-`application.yml` defaults to `chat.engine=legacy`, empty graph user IDs, `shadow-sample-rate=0`, and create-record disabled. Keep these defaults while deploying compatible Java/Python proto versions and the frontend. Inject `MIRROR_AGENT_INTERNAL_TOKEN`, `MIRROR_AGENT_COMMAND_HMAC_KEY`, and the Python read-only DSN through existing secret management.
+1. Prepare the database read-only role and views, then enable `MIRROR_AI_AGENT_ENABLED=true` on the existing Python release. Inject `MIRROR_AI_READ_DSN` and the matching `MIRROR_AGENT_INTERNAL_TOKEN`. Configure Java `MIRROR_AI_AGENT_ADDRESS` to reach 10004. The shared inference endpoint on 10003 continues to serve classification, embedding and summaries.
+2. Verify both gRPC endpoints and the read-only role. Run streaming chat, same-request replay, prior-session history and action-card confirmation against a test account. Inspect `agent_runs.engine=graph_v2` and `mode=live` for the new requests and check Graph concurrency and latency.
+3. Deploy Java before the Python release that removes the legacy planning RPCs. During cutover, the previous Python version already supports Graph. Java now selects Graph for each new run. Old terminal runs can still be replayed.
+4. For diary splitting and per-segment index selection, verify V18. This release defaults `MIRROR_RECORD_SELECTIVE_INDEX_ENABLED` to true; check that the target environment has no false override. Existing pending cards created with a different policy can be prepared again from their original text. Confirmed entries retain their policy and reviewed content.
 
-For a test user only, set `MIRROR_CHAT_ENGINE=graph_v2` and `MIRROR_GRAPH_ENABLED_USER_IDS=<approved-user-uuid>`. For shadow observation, set `MIRROR_CHAT_ENGINE=shadow` and a deliberate `MIRROR_SHADOW_SAMPLE_RATE`; legacy remains the user-facing engine. The Java scheduler samples at request intake, excludes explicit create requests, runs at most one shadow at a time without a waiting queue, and cancels it when a foreground graph request needs capacity. Before graph_v2 traffic, turn shadow sampling back to zero. There is no automatic engine retry within a turn.
+## Rollback
 
-During staged validation, verify the separate 10003/10004 checks, a read-only `mirror_ai` SELECT, unauthenticated Agent gRPC rejection, and HTTP 401 from the command endpoint when no grant is sent. Keep Python Agent disabled if DSN/token is absent; the legacy server must continue to start and serve old RPCs.
-
-## Rollback and cleanup gate
-
-Rollback by setting `MIRROR_CHAT_ENGINE=legacy`, setting shadow sampling to zero, and restarting via `deploy/backend-release.sh`. This affects future request selection only. Do not revert written records, drop run/receipt tables, or remove views during code rollback.
-
-Do not set graph_v2 as default until permissions and write idempotency pass, unexplained core regressions are resolved, paired answer scoring does not decline, and adequate latency samples satisfy the agreed limit. Task10 has not performed a small-traffic rollout or collected those measurements. Keep old chat code for one stable release cycle, search all RPC/mapper callers, then propose cleanup separately. Classification/profile/ordinary-page callers keep their shared RPCs and mappers.
+Restore the compatible Python artifact before rolling Java back to a release that can still use legacy chat RPCs. Keep PostgreSQL migrations, saved user data, terminal runs and usage receipts in place. The Java configuration no longer selects a chat engine.

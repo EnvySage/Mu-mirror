@@ -27,10 +27,6 @@ class ChatSessionDeletionTest {
         when(actions.listForSession(user, sessionId)).thenReturn(List.of(pending));
         when(actions.cancel(user, actionId, 3)).thenThrow(new IllegalStateException("database unavailable"));
         ChatServiceImpl service = new ChatServiceImpl(sessions, mock(ConversationHistoryMapper.class),
-                mock(ChatSearchMapper.class), mock(SettingsMapper.class), mock(org.xianshen.mumirrorb.grpc.AiGrpcClient.class),
-                mock(GlossaryService.class), mock(org.xianshen.mumirrorb.tools.ToolOrchestrator.class),
-                new com.fasterxml.jackson.databind.ObjectMapper(), new org.xianshen.mumirrorb.config.MirrorProperties(),
-                new org.xianshen.mumirrorb.config.VaultProperties(), mock(ProfileStatsMapper.class),
                 mock(ChatMemoryService.class), new DailyChatSessionResolver(sessions));
         org.springframework.test.util.ReflectionTestUtils.setField(service, "actionProposalService", actions);
 

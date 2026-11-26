@@ -10,7 +10,7 @@
 | common.proto | — | MoodType 13 / ContentType 8 / TaskStatus 3 / AiProtocol 2、LlmConfig、EmbeddingConfig、GlossaryTerm、ChunkDTO（词典轮 2026-09-05/06） | 双方一致（B 侧已对齐字段号并编译） |
 | record_processor.proto | RecordProcessor | Classify（single、glossary=4、open_todos=5、recent_context=6、reference_date=7、processing_authorized=8）、ExtractTerms（词典候选抽取，2026-09-05/06） | proto 双方一致；processing_authorized 缺省拒绝；AI 实现 RPC、B 已接线调度 |
 | embedding.proto | EmbeddingService | Embed、GetModelInfo（ModelInfoRequest 含 embedding_config，2026-09-04） | 双方一致 |
-| mirror_chat.proto | MirrorChat | ExtractIntent（query_type + glossary=3）、Chat（流式 + glossary=5 + tool_results=6）、PlanTools（ToolSpec/ToolResult/PlannedCall，2026-09-06） | B 侧 proto 已落地并编译；AI 侧对账字段号 |
+| mirror_chat.proto | MirrorChat | Chat（共享流式推理）、SummarizeDay（对话每日总结） | 双端保留原有字段编号 |
 | mirror_profile.proto | MirrorProfile | GenerateProfile | proto 已定义，实现待核实 |
 | common.proto | — | GlossaryTerm / ChunkDTO 消息（词典轮，2026-09-05） | AI 已落地，B 对齐字段号 |
 | agent.proto | AgentRunner | RunAgent（仅流式 custom 事件，字段号见架构 v2 §11） | Task 5 双仓逐字节一致；独立端口 10004，须携带 `x-internal-token`；仅只读调用 |
@@ -21,6 +21,7 @@
 | 2026-10-16 | agent-B / AI | ClassifyRequest 增加 `bool processing_authorized = 8`，两仓 proto 同步。Java 仅在用户主动请求本次整理或确认片段的分类调用中设为 true；Python 对缺省/false 请求在创建 LLM 前返回 PERMISSION_DENIED。字段缺省为 false，旧客户端 fail-closed。 | 双端重跑/编译 proto；AI 侧补未授权拒绝测试。 |
 | 日期 | 改动方 | 内容 | 对方动作 |
 |------|--------|------|----------|
+| 2026-11-26 | AI / B | 交互对话统一走 AgentRunner；移除 MirrorChat 的 ExtractIntent、PlanTools、PlanNextStep，保留 Chat / SummarizeDay。AgentRunRequest.shadow=14 标为弃用，收到 true 时拒绝。 | 先启用 Agent 并切换 Java，之后发布移除旧方法的 AI。回滚到旧 Java 前先恢复兼容 AI。 |
 | 2026-10-20 | AI / B | 新增 `agent.proto`：Java → Python 单向 AgentRunner.RunAgent；request 携带可信 user/session/message 作用域和逐请求模型配置；event seq 从 1 开始，custom oneof 为 meta/thinking/delta/tool_finished/completed/failed。Python 独立监听 10004、并发上限 2、校验 `x-internal-token` 后才加载只读数据和模型依赖；只读首版拒绝 write grant 字段。proto 与架构 v2 §11 一致，SHA256=`4E790BD5C34A821488BA0405F8298FE88851E96E707831C6F345EF8711D15401`。 | B 侧 Maven 重生成并编译 stub；Task 6 再接 Java run 生命周期，不在本任务接入 HTTP/SSE。 |
 | 2026-09-03 | 总指挥 | 初始登记。ClassifyRequest.single 为首个待同步项：Java 侧加字段（field 3），Python 侧实现 single 模式 + classify-single prompt | 双方对照实现 |
 | 2026-09-03 | agent-B | **已落地** `record_processor.proto` ClassifyRequest 增加 `bool single = 3`（单段模式：禁止拆分、恰好返回 1 条 ClassifyItem，设计文档 4.4）。Java 端已编译生成 stub（target/generated-sources 已含 getSingle） | **AI Agent：重跑 `generate_proto.py`，实现 single 模式 + classify-single prompt** |
@@ -57,7 +58,7 @@ Python 在成功、异常和流结束时回传二进制 trailer `mirror-usage-bi
 
 Java 校验版本、对应 invocation、规范 UUID、重复 attempt、字段类型和范围。解码后上限 48 KiB、100 attempts；非法后缀或数量超限保留已验证前缀并标记 incomplete，超字节上限拒绝整份。provider/model/unit 长度分别不超过 128/256/32 字符，计数及延迟为 0..10^12 整数，HTTP 状态为 100..599 或 null；积分最多 26 位整数和 12 位小数，超出保持统计不完整而不舍入。Java 两条 gRPC channel 的 metadata 接收上限为 96 KiB，以容纳二进制 trailer 的线缆编码和其他 headers。
 
-完整空 attempts 表示没有实际上游请求；缺失、损坏或旧 AI 无 trailer 则是未完整回传的 invocation，不伪造一次 attempt 或零消费。Java 独立事务预录待完成 envelope，结束后幂等保存 `(invocation_id,attempt_id)`，业务回滚不撤销用量。聊天 legacy 规划/回答共用 run UUID，graph_v2/shadow 各用自己的 run UUID；后台入口显式绑定 owner，不依赖 HTTP 登录线程。超过 20 分钟的 pending invocation 自动标记 incomplete。只保存脱敏模型/渠道快照、数值与状态，不保存密钥、原文、图片或原始报告。
+完整空 attempts 表示没有实际上游请求；缺失、损坏或旧 AI 无 trailer 则是未完整回传的 invocation，不伪造一次 attempt 或零消费。Java 独立事务预录待完成 envelope，结束后幂等保存 `(invocation_id,attempt_id)`，业务回滚不撤销用量。Graph 对话用 run UUID 归集；后台入口显式绑定 owner，不依赖 HTTP 登录线程。超过 20 分钟的 pending invocation 自动标记 incomplete。只保存脱敏模型/渠道快照、数值与状态，不保存密钥、原文、图片或原始报告。
 
 配套 REST `/ai-usage/tasks` 接受与 summary 相同的显式 `period=today/month/all`，使用 Asia/Shanghai 自然日/月筛选；成对 from/to 覆盖 period。列表未传 period 时缺省 all，供最近任务轮询；summary 继续缺省 today。游标后续页须携带原筛选参数，返回字段形状不变。
 

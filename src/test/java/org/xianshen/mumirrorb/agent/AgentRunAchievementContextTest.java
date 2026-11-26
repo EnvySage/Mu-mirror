@@ -5,7 +5,6 @@ import org.junit.jupiter.api.Test;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import org.xianshen.mumirrorb.config.AgentProperties;
-import org.xianshen.mumirrorb.config.ChatEngineProperties;
 import org.xianshen.mumirrorb.mapper.AgentRunMapper;
 import org.xianshen.mumirrorb.mapper.ChatSessionMapper;
 import org.xianshen.mumirrorb.mapper.ConversationHistoryMapper;
@@ -23,8 +22,8 @@ class AgentRunAchievementContextTest {
         var commands = mock(AgentCommandService.class);
         var sessions = mock(ChatSessionMapper.class);
         var history = mock(ConversationHistoryMapper.class);
-        var service = new AgentRunService(runs, commands, sessions, history, null, null, null,
-                null, null, null, new ChatEngineProperties(), new AgentProperties(), null, null,
+        var service = new AgentRunService(runs, commands, sessions, history, null, null,
+                null, null, null, new AgentProperties(), null, null,
                 new ObjectMapper(), mock(PlatformTransactionManager.class));
         var run = AgentRun.builder().runId(runId).userId(user).sessionId(session)
                 .clientRequestId(UUID.randomUUID()).engine("legacy").status("completed")

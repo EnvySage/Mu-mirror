@@ -15,16 +15,16 @@
 
 1. `MirrorController.chat()` → `AgentRunService.startOrFindRun()` / `dispatch()`：请求如何被接纳、幂等、租约、会话如何确定。
 2. `AgentRunService.runGraph()` + `AgentEventAdapter`：graph 事件如何校验、转发、落库。
-3. `ChatServiceImpl.runLegacy()` + `streamAnswer()`：legacy 两条子路径、兜底分档、sources/vault_refs 如何产生。
-4. `ToolOrchestrator.loopAndExecute()`：循环终止条件、审计、自动补读。
-5. `ToolRegistry` + `tools/impl/*`：14 只工具各自读/写什么（先读 `ToolDefinition`，再读执行体）。
+3. Python `agent_core.graph` 与 `nodes`：Graph 如何理解意图、执行只读工具并生成引用。
+4. `ToolOrchestrator.prepareAgentAction()`：如何把 Graph 工具调用转成用户可确认的操作卡。
+5. `ToolRegistry` + `tools/impl/*`：如何验证操作卡工具的 effect 和调用上下文（先读 `ToolDefinition`，再读执行体）。
 6. `DailyChatSessionResolver` + `ChatMemoryServiceImpl` + `ChatService`：每日会话、结束日总结、记忆注入与遗忘。
 
-产出：一张自己画的时序图（前端 → Controller → AgentRunService → 引擎 → Python → 落库 → SSE），以及一张"分支矩阵"（legacy 循环 / legacy 单次 / graph_v2 / shadow 各自何时触发、失败怎么办）。
+产出：一张自己画的时序图，标出接纳、Graph 执行、操作卡、持久化与 SSE。
 
 ### 阶段 2：亲手跑通，建立验证肌肉（3–5 天）
 
-准备：本地 PostgreSQL（含 vector 扩展）、Python legacy AI（10003）；graph_v2 需要 Agent 服务（10004）和只读 DSN。
+准备：本地 PostgreSQL（含 vector 扩展）、Python 业务推理服务（10003）与 Graph Agent（10004），以及 Graph 用的只读 DSN。
 
 按顺序验证并记录看哪些表/日志：
 
@@ -44,17 +44,9 @@
 - 在对话链路稳定前，不新增模块、不扩大 Agent 权限、不默认开启 graph_v2。
 - 每周做一次"未知清单"复盘：还有哪些分支、配置、表、外部依赖说不清；只挑一个消灭。
 
-### 阶段 4：做一次明确的架构裁决（对话稳定后）
-
-三选一，不要悬着：
-
-1. **继续灰度 graph_v2**：补齐 `docs/agent-v2-rollout.md` 要求的权限、幂等、延迟和答案质量测量，再决定默认值。
-2. **长期保持 legacy 默认**：把 graph_v2 标为实验分支，明确维护成本，避免两套逻辑同时演进。
-3. **移除 graph_v2**：在确认 legacy 满足需求后，删代码、删视图、删配置，减少认知负担。
-
 ### 验收标准（做到这些才算"拿回来"）
 
-- 不看代码能白板画出对话主链路，并说清四个分支的触发条件与失败策略。
+- 不看代码能白板画出对话主链路，并说清Graph 的完成、取消、超时和历史恢复策略。
 - 任意一轮对话出问题，能从 SSE 事件、`agent_runs`、`conversation_history`、`tool_calls`、`chunks` 定位到具体阶段。
 - 能独立复现并验证第 5 节的 6 个场景，不依赖"AI 说它好了"。
 - 每个模块都有一份"已知 / 未知 / 待验证"清单，且 `docs/PROGRESS.md` 是最新的。

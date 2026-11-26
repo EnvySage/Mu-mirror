@@ -14,7 +14,7 @@
 | 服务 | 仓库默认 | 本机覆盖位置 |
 |---|---|---|
 | Java 后端 | `9050` | `application-local.yml` 的 `server.port` |
-| Python legacy gRPC | `10003` | `config.local.yml` 的 `server.port`，或 `MIRROR_AI_PORT` |
+| Python 业务推理 gRPC | `10003` | `config.local.yml` 的 `server.port`，或 `MIRROR_AI_PORT` |
 | Python Agent gRPC | `10004` | `config.local.yml` 的 `agent.port`，或 `MIRROR_AI_AGENT_PORT` |
 | PostgreSQL | `5432` / 库名 `mu_mirror` | `application-local.yml` 的 `spring.datasource.url` |
 | 前端 Vite | Vite 默认端口 | `.env.local` 的 `VITE_API_TARGET` 指后端 |
@@ -175,7 +175,7 @@ git check-ignore -v Mu-mirror-F/.env.local
 ## 8. 启动顺序与自检
 
 1. PostgreSQL
-2. Python AI（10003；需要 graph_v2 时 10004）
+2. Python AI（业务推理 10003、Graph 对话 10004）
 3. Java 后端（9050）
 4. 前端
 

@@ -93,42 +93,6 @@ public interface AgentRunMapper extends BaseMapper<AgentRun> {
             """)
     int insertRun(@Param("run") AgentRun run);
 
-    @Select("""
-            SELECT EXISTS (
-                SELECT 1 FROM agent_runs
-                WHERE engine = 'graph_v2' AND mode = 'live'
-                  AND status IN ('running', 'cancel_requested')
-            )
-            """)
-    Boolean hasActiveForegroundGraph();
-
-    @Update("""
-            UPDATE agent_runs SET status = 'cancel_requested', stop_reason = #{reason}
-            WHERE run_id = #{runId} AND mode = 'shadow' AND status = 'running'
-            """)
-    int requestShadowCancel(@Param("runId") UUID runId, @Param("reason") String reason);
-
-    @Update("""
-            UPDATE agent_runs
-            SET status = CASE WHEN status = 'cancel_requested' THEN 'cancelled' ELSE #{terminalStatus} END,
-                outcome = #{outcome,jdbcType=VARCHAR},
-                stop_reason = COALESCE(stop_reason, #{stopReason,jdbcType=VARCHAR}),
-                error_code = #{errorCode,jdbcType=VARCHAR},
-                plan_rounds = #{planRounds}, tool_call_count = #{toolCallCount},
-                last_event_seq = GREATEST(last_event_seq, #{lastEventSeq}),
-                finished_at = NOW(), lease_expires_at = NOW(), metrics = #{metricsJson}::jsonb
-            WHERE run_id = #{runId} AND mode = 'shadow' AND status IN ('running', 'cancel_requested')
-            """)
-    int completeShadow(@Param("runId") UUID runId,
-                       @Param("terminalStatus") String terminalStatus,
-                       @Param("outcome") String outcome,
-                       @Param("stopReason") String stopReason,
-                       @Param("errorCode") String errorCode,
-                       @Param("planRounds") int planRounds,
-                       @Param("toolCallCount") int toolCallCount,
-                       @Param("lastEventSeq") long lastEventSeq,
-                       @Param("metricsJson") String metricsJson);
-
     @Update("""
             UPDATE agent_runs
             SET status = #{terminalStatus}, outcome = #{outcome,jdbcType=VARCHAR},

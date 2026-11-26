@@ -1,8 +1,5 @@
 package org.xianshen.mumirrorb.service;
 
-import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
-import org.xianshen.mumirrorb.agent.ChatFinalResult;
-import org.xianshen.mumirrorb.agent.ChatInvocation;
 import org.xianshen.mumirrorb.pojo.VO.ChatSessionVO;
 import org.xianshen.mumirrorb.pojo.VO.TodayChatVO;
 import java.time.LocalDate;
@@ -14,9 +11,6 @@ import java.util.UUID;
  * 对话服务（设计文档 6.6，路线图阶段 4）
  */
 public interface ChatService {
-
-    /** Runs the established legacy question and retrieval path after shared request acceptance. */
-    ChatFinalResult runLegacy(ChatInvocation invocation, SseEmitter emitter);
 
     /**
      * 会话列表（updated_at 倒序，裁决 #9）

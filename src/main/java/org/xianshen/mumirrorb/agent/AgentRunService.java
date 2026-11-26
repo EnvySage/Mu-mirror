@@ -1,7 +1,6 @@
 package org.xianshen.mumirrorb.agent;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import jakarta.annotation.PreDestroy;
 import io.grpc.stub.StreamObserver;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -11,7 +10,6 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import org.xianshen.mumirrorb.config.AgentProperties;
-import org.xianshen.mumirrorb.config.ChatEngineProperties;
 import org.xianshen.mumirrorb.grpc.AgentGrpcClient;
 import org.xianshen.mumirrorb.grpc.gen.AgentProto;
 import org.xianshen.mumirrorb.mapper.AgentRunMapper;
@@ -23,7 +21,6 @@ import org.xianshen.mumirrorb.pojo.DO.ConversationHistory;
 import org.xianshen.mumirrorb.pojo.DTO.ChatRequestDTO;
 import org.xianshen.mumirrorb.pojo.VO.ChatSessionVO;
 import org.xianshen.mumirrorb.pojo.VO.RunStatusVO;
-import org.xianshen.mumirrorb.service.ChatService;
 import org.xianshen.mumirrorb.service.AssistantContextService;
 import org.xianshen.mumirrorb.service.impl.DailyChatSessionResolver;
 import org.xianshen.mumirrorb.service.GlossaryService;
@@ -40,12 +37,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.SynchronousQueue;
-import java.util.concurrent.ThreadPoolExecutor;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
 
 /** Owns request acceptance, per-turn engine selection and the only assistant persistence exit. */
 
@@ -53,7 +44,7 @@ import java.util.concurrent.atomic.AtomicReference;
 public class AgentRunService {
     protected static final org.slf4j.Logger log=org.slf4j.LoggerFactory.getLogger(AgentRunService.class);
     private final AgentRunRequests agentRunRequests = new AgentRunRequests(this);
-    private final AgentRunShadows agentRunShadows = new AgentRunShadows(this);
+    private final AgentRunControl agentRunControl = new AgentRunControl(this);
     private final AgentRunCompletion agentRunCompletion = new AgentRunCompletion(this);
 
 
@@ -65,7 +56,6 @@ public class AgentRunService {
     protected final AgentCommandService commandService;
     protected final ChatSessionMapper sessionMapper;
     protected final ConversationHistoryMapper historyMapper;
-    protected final ChatService chatService;
     protected final AssistantContextService assistantContextService;
     @org.springframework.beans.factory.annotation.Autowired
     protected org.xianshen.mumirrorb.service.TarotChatContextService tarotChatContext;
@@ -73,32 +63,21 @@ public class AgentRunService {
     protected final AgentGrpcClient agentGrpcClient;
     protected final AgentLifecycleService lifecycle;
     protected final GlossaryService glossaryService;
-    protected final ChatEngineProperties engineProperties;
     protected final AgentProperties agentProperties;
     protected final AuditService auditService;
     protected final ToolOrchestrator toolOrchestrator;
     protected final ObjectMapper objectMapper;
     protected final TransactionTemplate transactions;
     protected final ConcurrentHashMap<UUID, ActiveExecution> activeExecutions = new ConcurrentHashMap<>();
-    protected final ThreadPoolExecutor shadowExecutor = new ThreadPoolExecutor(1, 1, 0L,
-            TimeUnit.MILLISECONDS, new SynchronousQueue<>(), runnable -> {
-                Thread thread = new Thread(runnable, "agent-shadow-run");
-                thread.setDaemon(true);
-                return thread;
-            });
-    protected final AtomicReference<ShadowExecution> activeShadow = new AtomicReference<>();
-
     public AgentRunService(AgentRunMapper runMapper,
                           AgentCommandService commandService,
                           ChatSessionMapper sessionMapper,
                           ConversationHistoryMapper historyMapper,
-                          ChatService chatService,
                           AssistantContextService assistantContextService,
                           DailyChatSessionResolver dailySessionResolver,
                           AgentGrpcClient agentGrpcClient,
                           AgentLifecycleService lifecycle,
                           GlossaryService glossaryService,
-                          ChatEngineProperties engineProperties,
                           AgentProperties agentProperties,
                           AuditService auditService,
                           ToolOrchestrator toolOrchestrator,
@@ -108,13 +87,11 @@ public class AgentRunService {
         this.commandService = commandService;
         this.sessionMapper = sessionMapper;
         this.historyMapper = historyMapper;
-        this.chatService = chatService;
         this.assistantContextService = assistantContextService;
         this.dailySessionResolver = dailySessionResolver;
         this.agentGrpcClient = agentGrpcClient;
         this.lifecycle = lifecycle;
         this.glossaryService = glossaryService;
-        this.engineProperties = engineProperties;
         this.agentProperties = agentProperties;
         this.auditService = auditService;
         this.toolOrchestrator = toolOrchestrator;
@@ -157,44 +134,19 @@ public class AgentRunService {
     }
 
     public void cancelRun(UUID runId, UUID userId, String reason) {
-        agentRunShadows.cancelRun(runId, userId, reason);
+        agentRunControl.cancelRun(runId, userId, reason);
     }
 
     public void cancelActiveForSession(UUID sessionId, UUID userId) {
-        agentRunShadows.cancelActiveForSession(sessionId, userId);
+        agentRunControl.cancelActiveForSession(sessionId, userId);
     }
 
     public RunStatusVO getRun(UUID runId, UUID userId) {
-        return agentRunShadows.getRun(runId, userId);
+        return agentRunControl.getRun(runId, userId);
     }
 
     protected void onLeaseLost(UUID runId) {
-        agentRunShadows.onLeaseLost(runId);
-    }
-
-    void scheduleShadow(AgentRun parent, ChatInvocation parentInvocation) {
-        agentRunCompletion.scheduleShadow(parent, parentInvocation);
-    }
-
-    protected void runShadow(AgentRun parent, ChatInvocation parentInvocation) {
-        agentRunShadows.runShadow(parent, parentInvocation);
-    }
-
-    protected void finishShadow(ShadowExecution execution, ChatFinalResult result) {
-        agentRunShadows.finishShadow(execution, result);
-    }
-
-    void cancelShadowForForeground() {
-        agentRunCompletion.cancelShadowForForeground();
-    }
-
-    protected boolean shadowSampled(String metricsJson) {
-        return agentRunShadows.shadowSampled(metricsJson);
-    }
-
-    @PreDestroy
-    public void closeShadowExecutor() {
-        agentRunShadows.closeShadowExecutor();
+        agentRunControl.onLeaseLost(runId);
     }
 
     protected void finish(AgentRun originalRun, ChatInvocation invocation,
@@ -233,14 +185,6 @@ public class AgentRunService {
 
     protected String metricsWithRoute(String metricsJson, String route) {
         return agentRunCompletion.metricsWithRoute(metricsJson, route);
-    }
-
-    protected String withShadowSampled(String metricsJson) {
-        return agentRunCompletion.withShadowSampled(metricsJson);
-    }
-
-    protected ChatFinalResult cancelledShadowResult() {
-        return agentRunCompletion.cancelledShadowResult();
     }
 
     protected String routeFrom(String metricsJson) {
@@ -283,7 +227,6 @@ public class AgentRunService {
     protected record CompletionCommit(boolean persisted, AgentRun run, ConversationHistory assistant,
                                     String status, String errorCode, boolean receiptConfirmed) { }
 
-    protected record ShadowExecution(AgentRun run, ActiveExecution execution) { }
 
     protected static final class ActiveExecution {
         protected final Runnable cancelAction;

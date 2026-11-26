@@ -18,7 +18,6 @@ import org.xianshen.mumirrorb.config.AgentProperties;
 import org.xianshen.mumirrorb.grpc.gen.AgentProto;
 import org.xianshen.mumirrorb.grpc.gen.AgentRunnerGrpc;
 import org.xianshen.mumirrorb.grpc.gen.CommonProto;
-import org.xianshen.mumirrorb.pojo.DO.AgentRun;
 import org.xianshen.mumirrorb.tools.ToolRegistry;
 
 import java.time.LocalDate;
@@ -50,7 +49,7 @@ public class AgentGrpcClient {
         log.info("Agent gRPC channel configured: {}", properties.getGrpcAddress());
     }
 
-    public AgentProto.AgentRunRequest buildRequest(ChatInvocation invocation, AgentRun run) {
+    public AgentProto.AgentRunRequest buildRequest(ChatInvocation invocation) {
         CommonProto.LlmConfig llm = aiGrpcClient.buildLlmConfigFor(invocation.userId());
         CommonProto.EmbeddingConfig embedding = aiGrpcClient.buildEmbeddingConfigFor(invocation.userId());
         AgentProto.AgentRunRequest.Builder request = AgentProto.AgentRunRequest.newBuilder()
@@ -68,11 +67,7 @@ public class AgentGrpcClient {
                 .setTotalBudgetMs(properties.getTotalBudgetMs())
                 .setLoopBudgetMs(properties.getLoopBudgetMs())
                 .setHalfLifeDays(30.0);
-        if ("shadow".equals(run.getMode())) {
-            request.setShadow(true);
-        } else {
-            request.addAllPrepareTools(toolRegistry.prepareWriteProtoSpecs());
-        }
+        request.addAllPrepareTools(toolRegistry.prepareWriteProtoSpecs());
         return request.build();
     }
 
@@ -88,7 +83,7 @@ public class AgentGrpcClient {
         }
         AgentRunnerGrpc.AgentRunnerStub stub = aiGrpcClient.bindUsage(AgentRunnerGrpc.newStub(
                 ClientInterceptors.intercept(channel, MetadataUtils.newAttachHeadersInterceptor(headers)))
-                ,java.util.UUID.fromString(request.getUserId()),request.getShadow()?"shadow":"chat")
+                ,java.util.UUID.fromString(request.getUserId()),"chat")
                 .withOption(org.xianshen.mumirrorb.usage.UsageClientInterceptor.TASK,java.util.UUID.fromString(request.getRunId()))
                 .withDeadlineAfter(properties.getTotalBudgetMs() + 10_000, TimeUnit.MILLISECONDS);
 

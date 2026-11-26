@@ -59,9 +59,7 @@ credits 为 `{channelKey,channelName,unit,amount}` 数组，amount 始终是十�
 
 | 配置 | 默认 | 作用 |
 |---|---|---|
-| `chat.engine` | `legacy` | 对话引擎：legacy / graph_v2 / shadow |
-| `chat.graph-enabled-user-ids` | 空 | graph_v2 用户白名单，`*` 为全量 |
-| `chat.shadow-sample-rate` | `0.0` | 影子采样率 |
+| `agent.grpc-address` | `localhost:10004` | 所有新对话共用的 Graph 入口 |
 | `chat.create-record-enabled` | `false` | graph_v2 是否可创建记录 |
 | `agent.grpc-address` | `localhost:10004` | Agent v2 gRPC |
 | `agent.internal-token` / `command-hmac-key` | 空 | 内部命令鉴权，生产必须注入 |
@@ -69,16 +67,13 @@ credits 为 `{channelKey,channelName,unit,amount}` 数组，amount 始终是十�
 | `agent.loop-budget-ms` | `180000` | graph 循环预算 |
 | `agent.max-plan-rounds` | `4` | graph 规划轮数 |
 | `agent.lease-seconds` / `heartbeat-seconds` | `30` / `10` | run 租约与心跳 |
-| `vault.chat-loop-enabled` | `true` | legacy 内循环开关；false 回滚到单次 PlanTools |
-| `vault.max-loop-steps` | `4` | legacy 循环步数上限 |
-| `vault.loop-budget-ms` | `180000` | legacy 循环累计预算 |
 | `vault.plan-tools-timeout-ms` | `120000` | 单步规划超时，必须小于 SSE 超时 |
 | `vault.plan-history-rounds` | `6` | 规划器历史窗口 |
 | `mirror.sse-timeout-ms` | `600000` | SSE 连接超时 |
 | `mirror.rag-max-cosine-distance` | `0.35` | 语义检索阈值（有意保守） |
 | `mirror.lookback-*` / `per-chunk-max-chars` | 600 / 150000 / 2000 | 镜子四道防洪闸 |
 | `review.auto-enabled` | `false` | 自动审核模式 |
-| `record-memory.selective-index-enabled` | `false` | 环境变量`MIRROR_RECORD_SELECTIVE_INDEX_ENABLED`；只选择未来候选的索引策略版本，不改变已持久化版本1的可读规则 |
+| `record-memory.selective-index-enabled` | `true` | 环境变量`MIRROR_RECORD_SELECTIVE_INDEX_ENABLED`；只选择未来候选的索引策略版本，不改变已持久化版本1的可读规则 |
 | `mirror.achievements.worker-delay-ms` | `2000` | 成就事件消费间隔 |
 
 ---
@@ -88,7 +83,7 @@ credits 为 `{channelKey,channelName,unit,amount}` 数组，amount 始终是十�
 | 范围 | 代表测试 |
 |---|---|
 | 对话主链路 | `ChatRetrievalTest`、`ChatLoopTest`、`ChatSessionDeletionTest`、`ChatInvocationTest` |
-| Agent v2 | `AgentRunServiceTest`、`AgentEventAdapterTest`、`AgentCommandAuthTest`、`AgentCommandServiceTest`、`AgentLifecycleTest`、`AgentGrpcClientContextTest`、`AgentShadowRequestTest` |
+| Agent v2 | `AgentRunServiceTest`、`AgentEventAdapterTest`、`AgentCommandAuthTest`、`AgentCommandServiceTest`、`AgentLifecycleTest`、`AgentGrpcClientContextTest` |
 | 工具 | `ToolOrchestratorTest`、`ToolsTest`、`PrepareWriteToolRegistryTest`、`PreparedActionReplyTest`、`SearchRecordsToolRoutingTest` |
 | 会话/记忆 | `DailyChatSessionTest`、`DailyChatSessionDatabaseTest`、`ChatMemoryServiceTest`、`ChatMemoryForgetTest`、`MemoryCandidateCapTest` |
 | 画像/归档 | `MirrorStatsTest`、`MirrorLineageReplayDatabaseTest`、`MirrorArchiveControllerTest` |
@@ -118,7 +113,7 @@ credits 为 `{channelKey,channelName,unit,amount}` 数组，amount 始终是十�
 
 普通日记查询、词典统计、日报、画像、塔罗与镜子材料使用可读门槛并逐段核对用户及授权；关键词只搜索片段和标题，不搜索整篇原文。结构化及关键词检索按记录时间、记录 ID、片段 ID 倒序稳定分页；向量检索另要求该片段启用索引、状态 ready 且有向量。镜子回看先选窗口内最近片段，按原顺序发送并执行条数、单段和总字符预算，快照记录实际保留片段及记录的来源。`GenerateProfileRequest.records=16` 的字段存在性及旧端兼容见 [gRPC 契约变更登记](shared-protocol.md)。离线重建仅重建可读且启用索引的 ready 向量，不重新排队或处理主动跳过的片段。
 
-先迁移并部署兼容代码，再按跨端验收结果开启 `record-memory.selective-index-enabled`（`MIRROR_RECORD_SELECTIVE_INDEX_ENABLED`，初始false）。回退使用本次兼容代码关闭开关，关闭只影响未来候选；已持久化版本1仍按新规则可读。不能直接回退到不认识版本1的旧二进制，也不删除原始日记、授权或历史向量作为回退步骤。发布脚本自动切回上一产物前，须确保该上一产物也已支持版本1；首次引入兼容代码时保持开关关闭。
+目标库先应用 V18，再部署默认启用 `record-memory.selective-index-enabled` 的版本。回退使用本次兼容代码关闭开关，关闭只影响未来候选；已持久化版本1仍按新规则可读。不能直接回退到不认识版本1的旧二进制，也不删除原始日记、授权或历史向量作为回退步骤。发布脚本自动切回上一产物前，须确保该上一产物也已支持版本1。
 
 隔离数据库测试需显式设置 `MIRROR_TEST_DB_URL`、`MIRROR_TEST_DB_USERNAME`、`MIRROR_TEST_DB_PASSWORD`，运行 `mvn "-Dtest=RecordSelectiveIndexingDatabaseTest" test`。数据库须预装pgvector；reader用例要求预置且可 `SET ROLE` 的 `mirror_ai_reader`，不创建或修改集群角色。测试仅在随机 `test_selective_*` / 对应视图schema建对象，读取 `deploy/agent-reader-role.sql` 的精确SELECT授权子句后映射到测试视图，检查完整夹具中每张基础表均无SELECT且全部可SELECT关系恰为该8视图；全部在事务结束回滚，不会改真实 `mirror_ai`。完整角色收紧脚本另在隔离部署验证中执行。未设置DSN时数据库用例跳过，不能视为迁移或权限验收通过。
 

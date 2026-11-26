@@ -240,7 +240,7 @@ public class MirrorController {
      */
     @Operation(
             summary = "对话（SSE 流式）",
-            description = "ExtractIntent 四路路由 → 检索 → 流式 Chat 透传。事件：meta/delta/sources/done/error。"
+            description = "Graph 对话。事件包括 meta、delta、action_proposal、done 和 error。"
     )
     @ApiResponses(value = {
             @ApiResponse(responseCode = "200", description = "SSE 流建立成功（结果以事件推送）"),

@@ -11,7 +11,6 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import org.xianshen.mumirrorb.config.AgentProperties;
-import org.xianshen.mumirrorb.config.ChatEngineProperties;
 import org.xianshen.mumirrorb.grpc.AgentGrpcClient;
 import org.xianshen.mumirrorb.grpc.gen.AgentProto;
 import org.xianshen.mumirrorb.mapper.AgentRunMapper;
@@ -23,7 +22,6 @@ import org.xianshen.mumirrorb.pojo.DO.ConversationHistory;
 import org.xianshen.mumirrorb.pojo.DTO.ChatRequestDTO;
 import org.xianshen.mumirrorb.pojo.VO.ChatSessionVO;
 import org.xianshen.mumirrorb.pojo.VO.RunStatusVO;
-import org.xianshen.mumirrorb.service.ChatService;
 import org.xianshen.mumirrorb.service.AssistantContextService;
 import org.xianshen.mumirrorb.service.impl.DailyChatSessionResolver;
 import org.xianshen.mumirrorb.service.GlossaryService;
@@ -93,14 +91,12 @@ final class AgentRunRequests {
                 userId, externalSessionId, title, now.toLocalDate());
 
         UUID runId = UUID.randomUUID();
-        String engine = owner.engineProperties.graphEnabled(userId) ? "graph_v2" : "legacy";
-        boolean shadowSampled = "legacy".equals(engine) && owner.engineProperties.sampleShadowRun();
         AgentRun run = AgentRun.builder().runId(runId).userId(userId).sessionId(session.getId())
                 .clientRequestId(requestId).requestHash(requestHash).questionHash(owner.sha256(question))
-                .engine(engine).mode("live").status("running").startedAt(now)
+                .engine("graph_v2").mode("live").status("running").startedAt(now)
                 .leaseExpiresAt(now.plusSeconds(owner.agentProperties.getLeaseSeconds()))
                 .planRounds(0).toolCallCount(0).lastEventSeq(0L).glossaryHitsApplied(false)
-                .metricsJson(shadowSampled ? "{\"shadow_sampled\":true}" : "{}").build();
+                .metricsJson("{}").build();
         owner.runMapper.insertRun(run);
 
         ConversationHistory userMessage = ConversationHistory.builder().runId(runId)
@@ -113,7 +109,7 @@ final class AgentRunRequests {
                 owner.assistantContextService.build(userId, session.getId(), question);
         if (owner.tarotChatContext != null) assistantContext = owner.tarotChatContext.attach(userId, session.getId(), runId, question, assistantContext, false);
         ChatInvocation invocation = new ChatInvocation(userId, session.getId(), runId,
-                requestId, userMessage.getId(), question, engine, assistantContext,
+                requestId, userMessage.getId(), question, run.getEngine(), assistantContext,
                 owner.contextSourceMessageIds(assistantContext));
         return new StartRunResult(run, invocation, true);
     }
@@ -151,28 +147,14 @@ final class AgentRunRequests {
         }
         ChatInvocation invocation = start.invocation();
         owner.sendMeta(emitter, invocation);
-        if ("graph_v2".equals(run.getEngine())) {
-            owner.runGraph(run, invocation, emitter);
-            return;
-        }
-        ChatFinalResult legacyResult;
-        try {
-            legacyResult = owner.chatService.runLegacy(invocation, emitter);
-        } catch (Exception error) {
-            owner.log.error("Legacy chat failed for run {}", run.getRunId(), error);
-            legacyResult = ChatFinalResult.fallback("暂时无法回答", "legacy_error", "");
-            owner.sendEvent(emitter, "delta", Map.of("content", legacyResult.answerText()));
-        }
-        owner.finish(run, invocation, legacyResult, emitter);
-        owner.scheduleShadow(run, invocation);
+        owner.runGraph(run, invocation, emitter);
     }
 
 
 
     protected void runGraph(AgentRun run, ChatInvocation invocation, SseEmitter emitter) {
-        owner.cancelShadowForForeground();
         AgentEventAdapter adapter = new AgentEventAdapter(run, invocation, emitter, owner.auditService,
-                owner.toolOrchestrator, owner.objectMapper, false);
+                owner.toolOrchestrator, owner.objectMapper);
         AtomicReference<AgentGrpcClient.CancellableCall> callRef = new AtomicReference<>();
         AtomicBoolean cancelPending = new AtomicBoolean(false);
         ActiveExecution execution = new ActiveExecution(() -> {
@@ -193,7 +175,7 @@ final class AgentRunRequests {
         }
         AtomicBoolean finalized = new AtomicBoolean(false);
         try {
-            AgentProto.AgentRunRequest request = owner.agentGrpcClient.buildRequest(invocation, run);
+            AgentProto.AgentRunRequest request = owner.agentGrpcClient.buildRequest(invocation);
             AgentGrpcClient.CancellableCall call = owner.agentGrpcClient.run(request, new StreamObserver<>() {
                 @Override
                 public void onNext(AgentProto.AgentEvent event) {

@@ -119,23 +119,15 @@ POST /records → 落库(status=processing) → 发 RecordCreatedEvent
 
 相对时间消解（只改 `segment`，`record.content` 与 `chunk.content` 原文全程不动）→ 未分类片段补分类 → 逐 chunk 向量化 → 待办登记 → `status=done`。
 
-### 对话循环（工具调用）
+### Graph 对话
 
-```
-POST /mirror/chat
-  → ExtractIntent 路由（profile / structured / semantic / hybrid）
-  → 四路检索
-  → ToolOrchestrator 循环：每步调 PlanNextStep（思考流实时透传 SSE）
-  → 带工具结果流式生成回答
-```
+`POST /mirror/chat` 由 Java 验证用户和会话、登记 run，再调用 Python `AgentRunner.RunAgent`。Graph 负责读取授权资料、规划和生成回答。Java 转发 SSE、持久化结果，并把写入请求转成用户可确认的操作卡。
 
-**架构裁决**：LLM 决策在 Python，工具执行在 Java，循环状态（步数、累积结果、预算）在 Java，Python 严格无状态。任何失败/超时/解析错误都降级到已收集结果，再降级到纯 RAG——"零回归"。
-
-工具注册表包含 `search_records` / `get_stats` / `get_profile` / `get_glossary` / `compare_snapshots` / `save_item` / `find_item` / `recall_item` / `get_coverage` / `list_todos` 及记录、待办、记忆、成长的操作卡准备工具。注册表在 `ToolRegistry`（自动收集所有 `ToolExecutor` bean），快照随请求发给 Python。
+业务推理仍走独立 gRPC 服务，包含日记拆分分类、向量化、画像和总结。发布顺序详见 [Graph 发布与回滚](docs/agent-v2-rollout.md)。
 
 ### 其他模块
 
-- **词典**：从日记文本学个人指代（"论文 = 毕设 RAG 检索"）。仅 `confirmed` 词条参与注入（同审核门禁哲学），四处注入点：Classify / ExtractIntent / Chat / GenerateProfile。
+- **词典**：从日记文本学个人指代（"论文 = 毕设 RAG 检索"）。仅 `confirmed` 词条参与注入（同审核门禁哲学），整理、画像和 Graph 对话按各自范围加载词条。
 - **资产 vault**：文件存 PG BYTEA（数据主权），20MB/文件、500MB/用户，magic bytes 类型白名单，SHA-256 去重。三档消化：文本/PDF/docx 全量、图片半量、音视频仅元数据。五态机 `pending → extracted → confirmed`（+ skipped / failed），确认是进入 embedding 的门禁。删除需提交文件名后四位（`X-Confirm-Name` 头）。
 - **滑动镜子**：镜像是**累计**画像（上月镜子 + 本月增量），不是月度切片。四道防洪闸（chunks 数 / 字符数 / 单条截断 / 12 月摘要化）全部可配。漂移 = 相邻月度快照的余弦距离。
 - **镜子归档**：`GET /mirror/snapshots` 用游标分页返回所有版本；来源变化后退出 AI 上下文的快照仍可查阅。`GET /mirror/snapshot-months` 返回授权历史月份和已有月度快照归属月；重新生成会创建新版本并保留旧版，归档快照不会作为后续镜子的上下文。
@@ -174,7 +166,7 @@ mvnw.cmd spring-boot:run -Dspring-boot.run.profiles=dev,local   # Windows
 | `jwt.secret` / `jwt.expiration` | prod 默认空，须设 `JWT_SECRET` |
 | `MUMIRROR_AES_KEY` | 密钥加密用；未设时回退内置开发密钥并打 WARN |
 | `grpc.client.ai-service.address` | AI 服务地址 |
-| `vault.chat-loop-enabled` | 对话循环开关（关闭则走旧 PlanTools 路径，可回滚） |
+| `MIRROR_AI_AGENT_ADDRESS` | Graph 服务地址，默认 `localhost:10004` |
 
 **用户 LLM / Embedding 配置不在 YAML 里**——存在 `user_settings` 表，随每次 gRPC 请求下发。
 

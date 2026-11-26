@@ -1,7 +1,6 @@
 package org.xianshen.mumirrorb.agent;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import jakarta.annotation.PreDestroy;
 import io.grpc.stub.StreamObserver;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -11,7 +10,6 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import org.xianshen.mumirrorb.config.AgentProperties;
-import org.xianshen.mumirrorb.config.ChatEngineProperties;
 import org.xianshen.mumirrorb.grpc.AgentGrpcClient;
 import org.xianshen.mumirrorb.grpc.gen.AgentProto;
 import org.xianshen.mumirrorb.mapper.AgentRunMapper;
@@ -23,7 +21,6 @@ import org.xianshen.mumirrorb.pojo.DO.ConversationHistory;
 import org.xianshen.mumirrorb.pojo.DTO.ChatRequestDTO;
 import org.xianshen.mumirrorb.pojo.VO.ChatSessionVO;
 import org.xianshen.mumirrorb.pojo.VO.RunStatusVO;
-import org.xianshen.mumirrorb.service.ChatService;
 import org.xianshen.mumirrorb.service.AssistantContextService;
 import org.xianshen.mumirrorb.service.impl.DailyChatSessionResolver;
 import org.xianshen.mumirrorb.service.GlossaryService;
@@ -40,9 +37,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.SynchronousQueue;
-import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -53,48 +47,6 @@ import static org.xianshen.mumirrorb.agent.AgentRunService.*;
 final class AgentRunCompletion {
     private final AgentRunService owner;
     AgentRunCompletion(AgentRunService owner) { this.owner=owner; }
-
-
-    void scheduleShadow(AgentRun parent, ChatInvocation parentInvocation) {
-        if (!"legacy".equals(parent.getEngine()) || !"live".equals(parent.getMode())
-                || !owner.shadowSampled(parent.getMetricsJson())
-                || AgentWriteGrantService.authorizedContent(parentInvocation.question()) != null) {
-            return;
-        }
-        AgentRun latest;
-        try {
-            latest = owner.runMapper.findByRunId(parent.getRunId());
-        } catch (Exception error) {
-            owner.log.info("Skipping sampled shadow run because the parent state could not be checked: parentRunId={}",
-                    parent.getRunId());
-            return;
-        }
-        if (latest == null || !("completed".equals(latest.getStatus()) || "failed".equals(latest.getStatus()))) {
-            return;
-        }
-        try {
-            owner.shadowExecutor.execute(() -> owner.runShadow(parent, parentInvocation));
-        } catch (RejectedExecutionException saturated) {
-            owner.log.info("Skipping sampled shadow run because its single execution slot is busy: parentRunId={}",
-                    parent.getRunId());
-        }
-    }
-
-
-
-    void cancelShadowForForeground() {
-        ShadowExecution shadow = owner.activeShadow.get();
-        if (shadow != null) {
-            try {
-                owner.runMapper.requestShadowCancel(shadow.run().getRunId(), "foreground_priority");
-            } catch (Exception error) {
-                owner.log.info("Could not mark shadow cancellation before foreground dispatch: runId={}",
-                        shadow.run().getRunId());
-            }
-            shadow.execution().cancel();
-        }
-    }
-
 
 
     protected void finish(AgentRun originalRun, ChatInvocation invocation,
@@ -186,7 +138,6 @@ final class AgentRunCompletion {
             owner.glossaryService.recordQueryHits(run.getUserId(), runId, result.glossaryHitIds());
         }
         String runMetrics = owner.metricsWithRoute(result.metricsJson(), result.route());
-        if (owner.shadowSampled(run.getMetricsJson())) runMetrics = owner.withShadowSampled(runMetrics);
         boolean updated = owner.runMapper.complete(run.getRunId(), run.getUserId(), status, result.outcome(),
                 stopReason, errorCode, Math.max(0, result.planRounds()), Math.max(0, result.toolCallCount()),
                 Math.max(0, result.lastEventSeq()), assistant.getId(),
@@ -280,27 +231,6 @@ final class AgentRunCompletion {
         } catch (Exception ignored) {
             return "{}";
         }
-    }
-
-
-
-    protected String withShadowSampled(String metricsJson) {
-        try {
-            Map<String, Object> metrics = owner.objectMapper.readValue(metricsJson == null ? "{}" : metricsJson,
-                    new com.fasterxml.jackson.core.type.TypeReference<>() { });
-            metrics.put("shadow_sampled", true);
-            return owner.objectMapper.writeValueAsString(metrics);
-        } catch (Exception ignored) {
-            return "{\"shadow_sampled\":true}";
-        }
-    }
-
-
-
-    protected ChatFinalResult cancelledShadowResult() {
-        return new ChatFinalResult("", List.of(), List.of(), List.of(), List.of(), false, false,
-                "cancelled", "answer", "", "foreground_priority", "CANCELLED",
-                0, 0, 0L, "{}", List.of());
     }
 
 

@@ -5,7 +5,6 @@ import org.xianshen.mumirrorb.config.AgentProperties;
 import org.xianshen.mumirrorb.grpc.AiGrpcClient;
 import org.xianshen.mumirrorb.grpc.AgentGrpcClient;
 import org.xianshen.mumirrorb.grpc.gen.CommonProto;
-import org.xianshen.mumirrorb.pojo.DO.AgentRun;
 import org.xianshen.mumirrorb.tools.ToolRegistry;
 
 import java.util.List;
@@ -34,10 +33,9 @@ class AgentGrpcClientContextTest {
                 .build();
         ChatInvocation invocation = new ChatInvocation(userId, sessionId, runId, UUID.randomUUID(),
                 100L, "相关问题", "graph_v2", context, List.of(17L, 21L));
-        AgentRun run = AgentRun.builder().runId(runId).userId(userId).sessionId(sessionId).mode("shadow").build();
 
         var request = new AgentGrpcClient(new AgentProperties(), aiGrpcClient, mock(ToolRegistry.class))
-                .buildRequest(invocation, run);
+                .buildRequest(invocation);
 
         assertEquals(context, request.getAssistantContext());
     }
@@ -53,13 +51,11 @@ class AgentGrpcClientContextTest {
         var toolRegistry = mock(ToolRegistry.class);
         when(toolRegistry.prepareWriteProtoSpecs()).thenReturn(List.of(CommonProto.ToolSpec.newBuilder()
                 .setName("prepare_record").setEffect("PREPARE_WRITE").build()));
-        var run = AgentRun.builder().runId(runId).userId(userId).sessionId(sessionId)
-                .engine("graph_v2").mode("live").build();
         var invocation = new ChatInvocation(userId, sessionId, runId, UUID.randomUUID(), 17L,
                 "帮我写日记", "graph_v2");
 
         var request = new AgentGrpcClient(new AgentProperties(), aiGrpcClient, toolRegistry)
-                .buildRequest(invocation, run);
+                .buildRequest(invocation);
 
         assertEquals(1, request.getPrepareToolsCount());
         assertEquals("prepare_record", request.getPrepareTools(0).getName());

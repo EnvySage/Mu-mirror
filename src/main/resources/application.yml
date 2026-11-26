@@ -59,11 +59,8 @@ spring:
   #   basic:
   #     enabled: false  # Spring Boot 3.x 已移除此配置
 
-# New chat engine rollout. graph_v2 is opt-in per user and defaults to legacy.
+# Authorization for direct record commands. Chat runs through Graph.
 chat:
-  engine: ${MIRROR_CHAT_ENGINE:legacy}
-  graph-enabled-user-ids: ${MIRROR_GRAPH_ENABLED_USER_IDS:}
-  shadow-sample-rate: ${MIRROR_SHADOW_SAMPLE_RATE:0.0}
   create-record-enabled: ${MIRROR_AGENT_CREATE_RECORD_ENABLED:false}
 
 # Python Agent uses an independent gRPC endpoint and internal service token.
@@ -121,13 +118,7 @@ vault:
   digest-max-chars: 100000             # 全消化文本上限（≈5万 token）
   # 规划【单步】超时：必须 < mirror.sse-timeout-ms，否则单步跑满时 SSE 先断
   # （改造前 135000 > SSE 120000，chat-loop-design.md §4.3）
-  plan-tools-timeout-ms: 120000       # 2026-09-21 联调后 60s→120s：mimo 单步实测 9~60+s
-  max-tool-calls: 2                    # 旧 PlanTools 单次规划路径的步数上限
   # ↓ 对话 Agent 循环（chat-loop-design.md §4.1）
-  chat-loop-enabled: true              # 回滚闸：false 退回旧 PlanTools 单次规划
-  max-loop-steps: 4                    # 循环步数上限
-  loop-budget-ms: 180000               # 循环累计耗时预算（规划+工具执行合计）；联调后 120s→180s
-  plan-history-rounds: 6               # 规划器历史窗口（轮），与答案侧 HISTORY_ROUNDS=3 故意不同
   find-item-limit: 10
   search-records-limit: 20
 
@@ -159,7 +150,7 @@ record-context:
   max-keywords: 5                      # 每条条目携带 keywords 上限
 
 record-memory:
-  selective-index-enabled: ${MIRROR_RECORD_SELECTIVE_INDEX_ENABLED:false}
+  selective-index-enabled: ${MIRROR_RECORD_SELECTIVE_INDEX_ENABLED:true}
 
 # 旧配置兼容项（auto 审核已永久停用，运行时忽略）
 review:

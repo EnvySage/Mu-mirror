@@ -29,7 +29,6 @@ public class AgentEventAdapter {
     private final AuditService auditService;
     private final ToolOrchestrator toolOrchestrator;
     private final ObjectMapper objectMapper;
-    private final boolean shadow;
 
     private final StringBuilder answer = new StringBuilder();
     private final List<Map<String, Object>> sources = new ArrayList<>();
@@ -125,7 +124,7 @@ public class AgentEventAdapter {
         if (trace.getCallId().isBlank() || !toolCallIds.add(trace.getCallId())) {
             throw new AgentProtocolException("Agent tool call_id is blank or duplicated");
         }
-        if (!trace.getAuditedByJava() && !shadow) {
+        if (!trace.getAuditedByJava()) {
             Map<String, Object> args = parseArgs(trace.getArgsJson());
             auditService.record(
                     invocation.userId(), invocation.sessionId(), invocation.runId(), trace.getCallId(),
@@ -140,8 +139,8 @@ public class AgentEventAdapter {
     }
 
     private void onPrepareAction(AgentProto.AgentPrepareAction action) {
-        if (shadow || "shadow".equals(run.getMode())) {
-            throw new AgentProtocolException("Shadow runs cannot prepare actions");
+        if (!"live".equals(run.getMode())) {
+            throw new AgentProtocolException("Only live runs can prepare actions");
         }
         if (prepareActionReceived) {
             throw new AgentProtocolException("Only one action card may be prepared per turn");

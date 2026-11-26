@@ -7,6 +7,12 @@
 
 ---
 
+## 对话统一使用 Graph（2026-11-26）
+
+新 `/mirror/chat` 请求固定走 `graph_v2/live`，清除 Legacy 对话编排与影子调度。历史 run 和会话保留。AI 整理默认支持整篇日记多段拆分，用户确认前可按片段选择是否索引，确认后的内容沿用只读规则。生产发布须先启用 Graph gRPC 与只读视图，见 [发布与回滚](agent-v2-rollout.md)。
+
+隔离 PostgreSQL 联调以测试模型完成 Graph 流式回答及日记操作卡全流程。两段正文入库，按手工勾选只生成一条索引任务，确认后编辑请求被拒绝。后端全量验证覆盖 591 项，修正 Graph 成功事件断言后 57 项相关回归全部通过；AI 773 项、前端 138 项测试及构建通过。真实模型质量和目标环境容量仍需部署验收。
+
 ## AI 用量从弹窗拆为速览与独立页面（2026-11-14）
 
 按用户验收反馈移除原用量大白弹窗：桌宠「用量」改为 300px 深蓝非模态速览，不遮罩、不模糊、不锁页面焦点。展示上海今日 Token/积分、已确认请求、最近三次调用与未知/不完整提示；点击外部、Escape 或换页关闭。完整累计统计、周期/功能/厂商/模型筛选、分页和请求回执放在 `/ai-usage` 独立页面。桌面双列、手机纵向报表，模型中心两端均有入口；手机仍不挂载桌宠。
@@ -63,8 +69,8 @@ Vue 3 前端（Mu-mirror-F）
         │ SQL
         ├──────────────► PostgreSQL + pgvector
         │ gRPC
-        ├── 10003 ────► Mu-mirror-AI legacy 推理（分类/Embedding/Chat/画像）
-        └── 10004 ────► Mu-mirror-AI Agent v2（graph_v2 实验路径，默认关闭）
+        ├── 10003 ────► Mu-mirror-AI 业务推理（分类/Embedding/Chat/画像）
+        └── 10004 ────► Mu-mirror-AI Graph 对话 Agent（部署时启用）
 ```
 
 **分工原则**：Java 管数据、权限、业务状态与工具执行；Python 管纯推理，不连业务库。用户自己的 LLM / Embedding 配置存在 `user_settings`，随每次 gRPC 请求下发。
@@ -121,7 +127,7 @@ Vue 3 前端（Mu-mirror-F）
 | 用户设置 | ✅ | `SettingsController`；`user_settings`；API Key AES-256-GCM 加密、脱敏；`test-ai` / `test-embedding` / `test-db` |
 | 模型连接档案 | ✅ | `ModelProfileController`（同 `/settings` 前缀）；`user_model_profiles`；保存与"应用"分离 |
 | 镜子 / 画像 | ✅ | `MirrorController`、`MirrorServiceImpl`；累计画像、月度快照、漂移、来源 lineage、归档分页 |
-| 对话 / Agent | ✅（双引擎） | `MirrorController` `/chat`、`AgentRunService`、`ChatServiceImpl`、`ToolOrchestrator`；`legacy` 默认，`graph_v2` 按用户灰度，`shadow` 影子采样 |
+| 对话 / Agent | ✅ | `/mirror/chat` 新请求统一走 `graph_v2`；旧 run 仍可读取和恢复 |
 | 会话与每日总结 | ✅ | `chat_sessions`、`chat_day_summaries`；按日会话、结束日总结、失败重试 |
 | 聊天记忆与遗忘 | ✅ | `chat_memories`、`chat_source_exclusions`；最多注入 5 条相关记忆；遗忘通过操作卡执行，历史原文仍可查但不再进入后续上下文 |
 | 操作卡 / 助手动作 | ✅ | `AssistantActionController`；`assistant_actions`；准备→编辑→确认/取消，幂等与版本冲突 |
@@ -173,57 +179,17 @@ Vue 3 前端（Mu-mirror-F）
 
 1. 用 `requestId` + `requestHash(question, sessionId)` 做幂等；同 ID 不同问题返回冲突。
 2. `DailyChatSessionResolver` 解析或创建当天会话（`chat_sessions.user_id + day_key` 唯一）。
-3. 插入 `agent_runs`（status=`running`，engine=`legacy` / `graph_v2`，lease 默认 30 秒）。
+3. 插入 `agent_runs`（status=`running`，engine=`graph_v2`，lease 默认 30 秒）。
 4. 插入**一条 user 消息**到 `conversation_history`，并回填 `agent_runs.user_message_id`。
 5. 构建 Java 侧可信 `AssistantContext`（角色语气、当前日期/时区、操作卡状态摘要、最多 5 条相关聊天记忆；塔罗上下文按需附加）。
 
 随后 `dispatch()` 异步执行。控制器在 SSE 关闭/超时/报错时会请求取消，避免孤儿 run。断线后可用 `GET /mirror/runs/{runId}` 读取已落库状态。
 
-### 4.3 引擎选择
+### 4.3 对话路由
 
-`chat.engine` 决定本轮走哪条路：
+新收到的请求以 `graph_v2/live` 创建 run，再交给 Graph。历史运行状态、会话和消息继续使用同一套查询和恢复入口。Graph 服务和只读视图需先部署就绪，详见 [发布说明](agent-v2-rollout.md)。
 
-| 值 | 行为 |
-|---|---|
-| `legacy`（默认） | 走 Java 侧 `ChatServiceImpl.runLegacy()`；用户可见 |
-| `graph_v2` | 仅 `chat.graph-enabled-user-ids` 白名单（支持 `*`）命中时走 Python Agent v2；否则仍走 legacy |
-| `shadow` | 用户仍走 legacy；按 `shadow-sample-rate` 抽样在后台跑 graph_v2，影子 run 不产生用户可见副作用 |
-
-`chat.create-record-enabled` 默认 `false`，控制 graph_v2 是否能通过内部命令创建记录。
-
-### 4.4 legacy 引擎
-
-`ChatServiceImpl.runLegacy()` 内有两条子路径，由 `vault.chat-loop-enabled` 切换：
-
-**A. 循环路径（默认 `true`）**
-
-```
-问题
- → 不预先跑 ExtractIntent / RAG
- → ToolOrchestrator.loopAndExecute()
-     每步：Python PlanNextStep 流式返回 thinking + calls
-     Java 执行工具（审计 tool_calls）
-     thinking 逐块推 SSE；每步推累积 meta.tools_used
-     终止：done、calls 为空、步数 > 4、累计预算 > 180s、
-           同工具同参数指纹重复、流式中断/解析失败
- → 始终进入 Chat 流式回答（即使没有任何工具结果）
- → ChatFinalResult → AgentRunService.finish() 统一落库
-```
-
-关键事实：
-
-- "材料够不够"由模型每步判断，不再由检索完那一刻一次性判死。
-- 工具失败/循环失败只提前退出并带回已有结果；不会把整轮对话打挂。
-- 正常收束时若只执行过 `find_item`、没执行过 `recall_item`，会补读一次正文并打 `[auto-backstop]` 审计标记。
-- 回答历史窗口 `HISTORY_ROUNDS = 3`；规划器历史窗口 `vault.plan-history-rounds = 6`。两个窗口不同是**有意设计**：答案侧怕模型顺着上文措辞跑偏，规划侧需要更多指代消解。
-- 即使 `chunks` 和工具结果都为空，也照常调用模型；兜底文案只在 AI 失败/流为空时触发。
-- 兜底文案分三档：零记录新用户 / 有记录但没匹配上 / 情绪倾诉；兜底消息写 `is_fallback=true`，后续轮次不进入历史上下文。
-
-**B. 单次规划回滚路径（`false`）**
-
-先 `ExtractIntent` 路由 → 四路检索 → `PlanTools` 单次规划（最多 2 步）→ 回答。行为与改造前一致，用于一键回滚。
-
-### 4.5 graph_v2 引擎
+### 4.4 graph_v2 引擎
 
 ```
 Java AgentRunService
@@ -235,7 +201,7 @@ Java AgentRunService
  → gRPC 10004，Python Agent 流式返回 AgentEvent
  → AgentEventAdapter 校验：
      run_id 必须一致；seq 必须连续；同一 call_id 不得重复；
-     终态后不得再收事件；影子 run 不允许 prepare_action
+     终态后不得再收事件
  → thinking / delta / meta 直接转发 SSE
  → tool_finished：若 Python 没审计，Java 补写 tool_calls
  → prepare_action：Java 执行 prepare_* 工具，生成操作卡
@@ -248,7 +214,7 @@ Java AgentRunService
 - Python 通过**只读** `mirror_ai` 视图读业务数据；不直连业务表，也不直接写业务状态。
 - 写操作必须回到 Java 的 `prepare_*` 工具，生成待用户确认的操作卡。
 - 内部命令入口 `/internal/agent/commands/*` 需要内部令牌 + HMAC 授权，不是普通用户接口。
-- 只要 graph 路径失败，**不会自动重跑 legacy**；本轮按失败/部分结果收尾。
+- Graph 失败时，本轮按失败或已有的部分结果收尾。
 
 ### 4.6 工具注册表（14 只）
 
@@ -258,9 +224,9 @@ Java AgentRunService
 
 **准备写（4）**：`prepare_record`、`prepare_todo`、`prepare_memory_change`、`prepare_growth_adjustment`。
 
-graph_v2 只暴露 `PREPARE_WRITE` 工具给 Python（`ToolRegistry.prepareWriteProtoSpecs()`）；legacy 循环暴露完整注册表。
+Java 向 Graph 下发 `PREPARE_WRITE` 工具。Graph 使用 Python 的只读工具访问授权视图。
 
-### 4.7 会话、每日总结与记忆
+### 4.6 会话、每日总结与记忆
 
 - **按日会话**：`chat_sessions.day_key` + `timezone`，同一用户同一天唯一。`GET /mirror/sessions/today` 只读；`POST` 幂等创建。`today()` 建的标题是"今日对话"占位，首条真实问题到达后替换一次。
 - **每日总结**：`chat_day_summaries` 按结束日生成；失败可 `POST /mirror/sessions/{id}/summary/retry`。总结不阻塞当天聊天。
@@ -307,12 +273,11 @@ V18 之后继续执行 V19 账本、V20 周期/愿望和 V21 AI 用量。新库�
 
 ## 7. 已知风险与未验证项（2026-11-11）
 
-1. **graph_v2 未完成小流量验证**：`docs/agent-v2-rollout.md` 明确写着尚无小流量灰度、延迟样本和配对答案评分；默认值仍是 `legacy`。
+1. **生产 Graph 容量仍需验证**：合并前验证覆盖隔离环境，上线需重新检查目标模型延迟、并发和工具权限。
 2. **前端浏览器验收缺口**：助手成长改造验收报告把 R5 双端呈现标为"部分通过"，真实浏览器全流程未完成。
 3. **文档入口已收口**：当前文档地图见 `docs/README.md`；历史设计与一次性记录在 `docs/archive/`，不再放入 `docs/` 根目录。
 4. **测试依赖环境**：`MuMirrorBApplicationTests` 需要可达的 PostgreSQL；数据库测试未配置环境变量时会跳过，跳过不等于通过。
 5. **发布前置条件**：成就目标环境须先执行 V17；选择性索引目标环境还须执行 V18。V18 只在本轮隔离 PostgreSQL 验证过，尚未应用到生产数据库。外部真实模型提供商连通性不属于数据库验收，仍需可用 Python 服务与用户配置。
-6. **双引擎并存成本**：legacy 循环、legacy 单次规划、graph_v2、shadow 四套路径同时存在，任何对话行为变更都要确认影响面。
 
 ---
 

@@ -473,7 +473,7 @@ public class AiGrpcClient {
      */
     public String chatBlocking(UUID userId, MirrorChatProto.ChatRequest request) {
         StringBuilder sb = new StringBuilder();
-        Iterator<MirrorChatProto.ChatChunk> stream = chatStream(userId, request, "summary");
+        Iterator<MirrorChatProto.ChatChunk> stream = chatStream(userId, request);
         while (stream.hasNext()) {
             MirrorChatProto.ChatChunk chunk = stream.next();
             if (!chunk.getContent().isEmpty()) {
@@ -483,21 +483,7 @@ public class AiGrpcClient {
         return sb.toString();
     }
 
-    /**
-     * 流式 Chat（对话透传给前端，设计文档 6.6）
-     *
-     * <p>返回阻塞迭代器（服务端流），由调用方（SSE Controller）逐块消费转发。
-     * 超时 60s（7.4）；llm_config 在此统一补齐。</p>
-     *
-     * @param userId  用户 ID（读取 LLM 配置）
-     * @param request 已组装的 ChatRequest（question / history / chunks，不含 llm_config）
-     * @return ChatChunk 流迭代器（消费完 hasNext() 返回 false；done=true 的块含 sources）
-     */
-    public Iterator<MirrorChatProto.ChatChunk> chatStream(UUID userId, MirrorChatProto.ChatRequest request) {
-        return chatStream(userId,request,"chat");
-    }
-
-    private Iterator<MirrorChatProto.ChatChunk> chatStream(UUID userId, MirrorChatProto.ChatRequest request,String scene) {
+    private Iterator<MirrorChatProto.ChatChunk> chatStream(UUID userId, MirrorChatProto.ChatRequest request) {
         log.info("gRPC 调用 Chat(stream)，用户: {}", userId);
         try {
             MirrorChatProto.ChatRequest enriched = request.toBuilder()
@@ -505,62 +491,13 @@ public class AiGrpcClient {
                     .build();
             // 60s → 180s（2026-09-21 联调）：回答阶段思考预算 2048，mimo 约 36 token/s 光思考就 ~57s，
             // 加正文必然擦着 60s；这是整条回答流的总时长，不是块间间隔（块间由 Python 侧 60s 控制）
-            return bindUsage(chatStub,userId,scene)
+            return bindUsage(chatStub,userId,"summary")
                     .withDeadlineAfter(180, TimeUnit.SECONDS)
                     .chat(enriched);
         } catch (StatusRuntimeException e) {
             log.error("gRPC Chat(stream) 调用失败: {}", e.getStatus(), e);
             throw e;
         }
-    }
-
-    /**
-     * 意图抽取（对话第一步路由，设计文档 6.6）
-     *
-     * <p>返回 query_type（structured/semantic/hybrid）+ 过滤条件 + 改写 query。
-     * 超时 15s（7.4）。失败由调用方兜底：route 回退 HYBRID。</p>
-     *
-     * <p>词表注入（lexicon-design.md 第 4 节）：B 侧 query 匹配命中的词条随请求携带
-     * （只传命中项省 prompt）；命中为空时传 top 高频词作 grounding（未命中传全量 top30）。</p>
-     *
-     * @param userId       用户 ID（读取 LLM 配置）
-     * @param query        用户原始提问
-     * @param matchedTerms query 侧命中的个人词典词条（可空=未命中，传 top 高频词）
-     * @return ExtractIntentResponse（query_type / content_type / moods / time_range / rewritten_query）
-     */
-    public MirrorChatProto.ExtractIntentResponse extractIntent(UUID userId, String query,
-                                                               List<CommonProto.GlossaryTerm> matchedTerms) {
-        log.info("gRPC 调用 ExtractIntent，用户: {}, query: {}, 词表命中: {} 条",
-                userId, query, matchedTerms == null ? 0 : matchedTerms.size());
-        try {
-            MirrorChatProto.ExtractIntentRequest.Builder requestBuilder = MirrorChatProto.ExtractIntentRequest.newBuilder()
-                    .setQuery(query)
-                    .setLlmConfig(buildLlmConfig(userId));
-            if (matchedTerms != null && !matchedTerms.isEmpty()) {
-                // 命中：只传命中的词条（省 prompt，#4）
-                requestBuilder.addAllGlossary(matchedTerms);
-            } else {
-                // 未命中：top 高频词 grounding（让 Python 知道这些词的个人含义，防止误改写）
-                requestBuilder.addAllGlossary(groundingTerms(userId));
-            }
-            // 35s → 60s（2026-09-21 联调后整体放宽；Python 侧非流式总超时同步放到 60s）
-            MirrorChatProto.ExtractIntentResponse response = bindUsage(chatStub,userId,"intent")
-                    .withDeadlineAfter(60, TimeUnit.SECONDS)
-                    .extractIntent(requestBuilder.build());
-            log.info("ExtractIntent 返回: queryType={}, rewrittenQuery={}",
-                    response.getQueryType(), response.getRewrittenQuery());
-            return response;
-        } catch (StatusRuntimeException e) {
-            log.error("gRPC ExtractIntent 调用失败: {}", e.getStatus(), e);
-            throw e;
-        }
-    }
-
-    /**
-     * 兼容旧签名：不带词表的意图抽取（无命中/词表关闭场景的短路重载）
-     */
-    public MirrorChatProto.ExtractIntentResponse extractIntent(UUID userId, String query) {
-        return extractIntent(userId, query, List.of());
     }
 
     /**
@@ -671,77 +608,6 @@ public class AiGrpcClient {
                     });
         } catch (Exception e) {
             return List.of();
-        }
-    }
-
-    /**
-     * 工具计划（toolcalling-vault-design.md 第 1/6 节方案 A）
-     *
-     * <p>Python PlanTools RPC：LLM 按 JSON 约定输出 ≤2 步工具调用计划。
-     * 超时默认 3s（设计稿：规划必须快，失败直接跳过走 RAG——绝不拖慢对话）。
-     * Python 未上线时抛 UNAVAILABLE，调用方（ToolOrchestrator）降级返回空计划。</p>
-     *
-     * @param userId     用户 ID（llm_config 在此补齐）
-     * @param request    已组装请求（question/glossary/tools）
-     * @param timeoutMs  规划超时毫秒（设计稿 3s）
-     * @return 计划（可能为空 = 不用工具）
-     */
-    public MirrorChatProto.PlanToolsReply planTools(UUID userId,
-                                                    MirrorChatProto.PlanToolsRequest request,
-                                                    long timeoutMs) {
-        log.info("gRPC 调用 PlanTools，用户: {}, 问题: {}", userId, request.getQuestion());
-        try {
-            MirrorChatProto.PlanToolsRequest enriched = request.toBuilder()
-                    .setLlmConfig(buildLlmConfig(userId))
-                    .build();
-            MirrorChatProto.PlanToolsReply response = bindUsage(chatStub,userId,"planning")
-                    .withDeadlineAfter(Math.max(timeoutMs, 100), TimeUnit.MILLISECONDS)
-                    .planTools(enriched);
-            log.info("PlanTools 返回: {} 步计划", response.getCallsCount());
-            return response;
-        } catch (StatusRuntimeException e) {
-            log.info("gRPC PlanTools 调用失败（调用方降级走 RAG）: status={}, 用户: {}", e.getStatus(), userId);
-            throw e;
-        }
-    }
-
-    /**
-     * 单步规划（对话 Agent 循环，chat-loop-design.md §3/§4.1）
-     *
-     * <p>服务端流式：Python 先逐块吐 {@code thinking} 增量（B 侧透传 SSE thinking，
-     * 消除"黑屏 20s"），最后吐一个 {@code final=true} 的终帧带 {@code calls}/{@code done}。
-     * 循环状态（步数/已执行结果/预算）全在 Java，Python 每次只做单步决策（无状态铁律）。</p>
-     *
-     * <p>deadline = 传入的 {@code timeoutMs}，即 {@code vault.plan-tools-timeout-ms}
-     * 的<b>单步</b>语义（§4.3：必须 &lt; mirror.sse-timeout-ms）。整轮循环的累计预算
-     * 由调用方（ToolOrchestrator）用 {@code vault.loop-budget-ms} 自己掐表，不在这里管。</p>
-     *
-     * <p>Python 未上线 / 流中断 → 抛 StatusRuntimeException，调用方按终止条件 6
-     * 不重试、带着已有结果退出循环（零回归裁决 0.4）。</p>
-     *
-     * @param userId    用户 ID（llm_config 在此补齐）
-     * @param request   已组装请求（question/glossary/tools/history/previous_results/step/max_steps）
-     * @param timeoutMs 规划<b>单步</b>超时毫秒
-     * @return PlanStepChunk 流迭代器（逐块消费；final=true 的块才可读 calls/done）
-     */
-    public Iterator<MirrorChatProto.PlanStepChunk> planNextStep(UUID userId,
-                                                                MirrorChatProto.PlanNextStepRequest request,
-                                                                long timeoutMs) {
-        log.info("gRPC 调用 PlanNextStep(stream)，用户: {}, 第 {}/{} 步, 已有结果 {} 条",
-                userId, request.getStep(), request.getMaxSteps(),
-                request.getPreviousResultsCount());
-        try {
-            // llm_config 注入口径与 planTools 完全一致（用户的 provider/model/key 由 B 侧统一补齐）
-            MirrorChatProto.PlanNextStepRequest enriched = request.toBuilder()
-                    .setLlmConfig(buildLlmConfig(userId))
-                    .build();
-            return bindUsage(chatStub,userId,"planning")
-                    .withDeadlineAfter(Math.max(timeoutMs, 100), TimeUnit.MILLISECONDS)
-                    .planNextStep(enriched);
-        } catch (StatusRuntimeException e) {
-            log.info("gRPC PlanNextStep 调用失败（调用方带着已有结果退出循环）: status={}, 用户: {}",
-                    e.getStatus(), userId);
-            throw e;
         }
     }
 

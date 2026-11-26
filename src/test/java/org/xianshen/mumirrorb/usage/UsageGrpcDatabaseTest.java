@@ -121,9 +121,6 @@ class UsageGrpcDatabaseTest extends UsageDatabaseFixture {
             // No SecurityContext is installed: all these methods also run on background workers.
             client.testLlmConnection(user);client.classify(user,"fixture");client.classifySingle(user,"fixture");
             client.extractTerms(user,org.xianshen.mumirrorb.grpc.gen.RecordProcessorProto.ExtractTermsRequest.getDefaultInstance());
-            client.extractIntent(user,"fixture");
-            client.planTools(user,org.xianshen.mumirrorb.grpc.gen.MirrorChatProto.PlanToolsRequest.getDefaultInstance(),10000);
-            var planning=client.planNextStep(user,org.xianshen.mumirrorb.grpc.gen.MirrorChatProto.PlanNextStepRequest.getDefaultInstance(),10000);while(planning.hasNext())planning.next();
             client.chatBlocking(user,org.xianshen.mumirrorb.grpc.gen.MirrorChatProto.ChatRequest.getDefaultInstance());
             client.summarizeDay(user,LocalDate.of(2026,11,14),"fixture",List.of(),"Asia/Shanghai");
             client.generateProfile(user,org.xianshen.mumirrorb.grpc.gen.MirrorProfileProto.GenerateProfileRequest.getDefaultInstance());
@@ -134,21 +131,21 @@ class UsageGrpcDatabaseTest extends UsageDatabaseFixture {
                     org.mockito.Mockito.mock(org.xianshen.mumirrorb.tools.ToolRegistry.class));
             org.springframework.test.util.ReflectionTestUtils.setField(agent,"channel",channel);
             List<UUID> graphTasks=new ArrayList<>();
-            for(boolean shadow:List.of(false,true)) {
+            for (int index = 0; index < 2; index++) {
                 UUID run=UUID.randomUUID();graphTasks.add(run);var done=new java.util.concurrent.CountDownLatch(1);
                 agent.run(org.xianshen.mumirrorb.grpc.gen.AgentProto.AgentRunRequest.newBuilder().setRunId(run.toString()).setUserId(user.toString())
-                    .setLlmConfig(client.buildLlmConfigFor(user)).setShadow(shadow).build(),new io.grpc.stub.StreamObserver<org.xianshen.mumirrorb.grpc.gen.AgentProto.AgentEvent>() {
+                    .setLlmConfig(client.buildLlmConfigFor(user)).build(),new io.grpc.stub.StreamObserver<org.xianshen.mumirrorb.grpc.gen.AgentProto.AgentEvent>() {
                         public void onNext(org.xianshen.mumirrorb.grpc.gen.AgentProto.AgentEvent event) { }
                         public void onError(Throwable error) {done.countDown();fail(error);}
                         public void onCompleted() {done.countDown();}
                     });
                 assertTrue(done.await(5,java.util.concurrent.TimeUnit.SECONDS));
             }
-            assertEquals(List.of("model_test","record_analysis","record_analysis","glossary","intent","planning","planning","summary","chat_memory","profile","receipt","tarot","chat","shadow"),scenes);
+            assertEquals(List.of("model_test","record_analysis","record_analysis","glossary","summary","chat_memory","profile","receipt","tarot","chat","chat"),scenes);
             assertEquals(List.of("Embed","GetModelInfo"),excluded);
-            assertEquals(14L,db.queryForObject("SELECT count(*) FROM ai_usage_invocations WHERE user_id=?",Long.class,user));
+            assertEquals(11L,db.queryForObject("SELECT count(*) FROM ai_usage_invocations WHERE user_id=?",Long.class,user));
             assertEquals("chat",queries.detail(user,graphTasks.get(0)).get("scene"));
-            assertEquals("shadow",queries.detail(user,graphTasks.get(1)).get("scene"));
+            assertEquals("chat",queries.detail(user,graphTasks.get(1)).get("scene"));
             assertEquals("deepseek-v4.1-flash",queries.detail(user,graphTasks.get(1)).get("model"));
         } finally {channel.shutdownNow().awaitTermination(3,java.util.concurrent.TimeUnit.SECONDS);server.shutdownNow().awaitTermination(3,java.util.concurrent.TimeUnit.SECONDS);}
     }

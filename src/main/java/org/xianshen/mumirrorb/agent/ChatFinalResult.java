@@ -3,7 +3,7 @@ package org.xianshen.mumirrorb.agent;
 import java.util.List;
 import java.util.Map;
 
-/** Normalized final value shared by legacy and graph_v2 before one persistence exit. */
+/** Normalized Agent result used by the chat persistence path. */
 public record ChatFinalResult(
         String answerText,
         List<Map<String, Object>> sources,
@@ -34,18 +34,6 @@ public record ChatFinalResult(
         outcome = outcome == null ? "answer" : outcome;
         route = route == null ? "" : route;
         metricsJson = metricsJson == null ? "{}" : metricsJson;
-    }
-
-    public static ChatFinalResult legacyAnswer(String answer, List<Map<String, Object>> sources,
-                                               List<Map<String, Object>> tools,
-                                               List<Map<String, Object>> vaultRefs, String route) {
-        return new ChatFinalResult(answer, sources, tools, vaultRefs, List.of(), false,
-                false, "completed", "answer", route, "done", null, 0, 0, 0, "{}", List.of());
-    }
-
-    public static ChatFinalResult fallback(String answer, String reason, String route) {
-        return new ChatFinalResult(answer, List.of(), List.of(), List.of(), List.of(), true,
-                false, "completed", "fallback", route, reason, null, 0, 0, 0, "{}", List.of());
     }
 
     public static ChatFinalResult failed(String answer, String code, String reason, String route) {

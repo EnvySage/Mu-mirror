@@ -10,7 +10,6 @@ import org.springframework.transaction.TransactionStatus;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter.SseEventBuilder;
 import io.grpc.stub.StreamObserver;
 import org.xianshen.mumirrorb.config.AgentProperties;
-import org.xianshen.mumirrorb.config.ChatEngineProperties;
 import org.xianshen.mumirrorb.grpc.AgentGrpcClient;
 import org.xianshen.mumirrorb.grpc.gen.AgentProto;
 import org.xianshen.mumirrorb.mapper.AgentRunMapper;
@@ -20,7 +19,6 @@ import org.xianshen.mumirrorb.pojo.DO.AgentRun;
 import org.xianshen.mumirrorb.pojo.DO.ChatSession;
 import org.xianshen.mumirrorb.pojo.DO.ConversationHistory;
 import org.xianshen.mumirrorb.pojo.DTO.ChatRequestDTO;
-import org.xianshen.mumirrorb.service.ChatService;
 import org.xianshen.mumirrorb.service.AssistantContextService;
 import org.xianshen.mumirrorb.service.GlossaryService;
 import org.xianshen.mumirrorb.service.impl.DailyChatSessionResolver;
@@ -31,8 +29,6 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import java.util.UUID;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -59,13 +55,11 @@ class AgentRunServiceTest {
     private final AgentCommandService commandService = mock(AgentCommandService.class);
     private final ChatSessionMapper sessionMapper = mock(ChatSessionMapper.class);
     private final ConversationHistoryMapper historyMapper = mock(ConversationHistoryMapper.class);
-    private final ChatService chatService = mock(ChatService.class);
     private final AssistantContextService assistantContextService = mock(AssistantContextService.class);
     private final DailyChatSessionResolver dailySessionResolver = new DailyChatSessionResolver(sessionMapper);
     private final AgentGrpcClient agentGrpcClient = mock(AgentGrpcClient.class);
     private final AgentLifecycleService lifecycle = mock(AgentLifecycleService.class);
     private final GlossaryService glossaryService = mock(GlossaryService.class);
-    private final ChatEngineProperties engineProperties = new ChatEngineProperties();
     private final AgentProperties agentProperties = new AgentProperties();
     private final AuditService auditService = mock(AuditService.class);
     private final ToolOrchestrator toolOrchestrator = mock(ToolOrchestrator.class);
@@ -93,9 +87,9 @@ class AgentRunServiceTest {
         when(assistantContextService.build(any(), any(), any()))
                 .thenReturn(org.xianshen.mumirrorb.grpc.gen.CommonProto.AssistantContext.getDefaultInstance());
         when(commandService.findReceiptForRun(any(), any())).thenReturn(java.util.Optional.empty());
-        service = new AgentRunService(runMapper, commandService, sessionMapper, historyMapper, chatService,
+        service = new AgentRunService(runMapper, commandService, sessionMapper, historyMapper,
                 assistantContextService, dailySessionResolver,
-                agentGrpcClient, lifecycle, glossaryService, engineProperties, agentProperties,
+                agentGrpcClient, lifecycle, glossaryService, agentProperties,
                 auditService, toolOrchestrator, new ObjectMapper(), transactionManager);
     }
 
@@ -107,7 +101,8 @@ class AgentRunServiceTest {
         StartRunResult result = service.startOrFindRun(USER_ID, dto);
 
         assertTrue(result.created());
-        assertEquals("legacy", result.run().getEngine());
+        assertEquals("graph_v2", result.run().getEngine());
+        assertEquals("live", result.run().getMode());
         assertEquals(requestId, result.run().getClientRequestId());
         assertEquals(71L, result.invocation().userMessageId());
         assertEquals(result.run().getSessionId(), result.invocation().sessionId());
@@ -136,91 +131,6 @@ class AgentRunServiceTest {
                 USER_ID.equals(created.getUserId()) && today.equals(created.getDayKey())
                         && "Asia/Shanghai".equals(created.getTimezone())
                         && "今天的会话".equals(created.getTitle())));
-    }
-
-    @Test
-    void shadowModeKeepsLegacyAsTheUserEngineAndFreezesTheSampleDecision() {
-        engineProperties.setEngine("shadow");
-        engineProperties.setShadowSampleRate(1.0);
-
-        StartRunResult result = service.startOrFindRun(USER_ID,
-                ChatRequestDTO.builder().question("普通只读问题").requestId(UUID.randomUUID()).build());
-
-        assertEquals("legacy", result.run().getEngine());
-        assertEquals("live", result.run().getMode());
-        assertTrue(result.run().getMetricsJson().contains("\"shadow_sampled\":true"));
-    }
-
-    @Test
-    void sampledShadowNeverDispatchesAnExplicitOnlineWriteRequest() {
-        AgentRun parent = AgentRun.builder().runId(UUID.randomUUID()).userId(USER_ID).sessionId(SESSION_ID)
-                .engine("legacy").mode("live").status("completed").metricsJson("{\"shadow_sampled\":true}")
-                .build();
-        ChatInvocation invocation = new ChatInvocation(USER_ID, SESSION_ID, parent.getRunId(), UUID.randomUUID(),
-                71L, "帮我记一篇日记：这条原文必须只写一次", "legacy");
-
-        service.scheduleShadow(parent, invocation);
-
-        verify(runMapper, never()).findByRunId(parent.getRunId());
-        verify(runMapper, never()).insertRun(any(AgentRun.class));
-        verify(agentGrpcClient, never()).buildRequest(any(ChatInvocation.class), any(AgentRun.class));
-    }
-
-    @Test
-    void shadowUsesOneNonQueuedSlotAndIsCancelledWhenForegroundGraphNeedsCapacity() throws Exception {
-        AgentRun parent = AgentRun.builder().runId(UUID.randomUUID()).userId(USER_ID).sessionId(SESSION_ID)
-                .engine("legacy").mode("live").status("completed").requestHash("parent-hash")
-                .questionHash("question-hash").metricsJson("{\"shadow_sampled\":true}").build();
-        AgentRun secondParent = AgentRun.builder().runId(UUID.randomUUID()).userId(USER_ID).sessionId(SESSION_ID)
-                .engine("legacy").mode("live").status("completed").requestHash("parent-hash-2")
-                .questionHash("question-hash-2").metricsJson("{\"shadow_sampled\":true}").build();
-        when(runMapper.findByRunId(parent.getRunId())).thenReturn(parent);
-        when(runMapper.findByRunId(secondParent.getRunId())).thenReturn(secondParent);
-        when(runMapper.hasActiveForegroundGraph()).thenReturn(false);
-        when(runMapper.requestShadowCancel(any(), any())).thenReturn(1);
-
-        List<AgentRun> inserted = new ArrayList<>();
-        CountDownLatch callStarted = new CountDownLatch(1);
-        CountDownLatch callCancelled = new CountDownLatch(1);
-        CountDownLatch shadowFinished = new CountDownLatch(1);
-        AtomicReference<StreamObserver<AgentProto.AgentEvent>> observer = new AtomicReference<>();
-        doAnswer(call -> { inserted.add(call.getArgument(0)); return 1; })
-                .when(runMapper).insertRun(any(AgentRun.class));
-        when(agentGrpcClient.buildRequest(any(ChatInvocation.class), any(AgentRun.class)))
-                .thenReturn(AgentProto.AgentRunRequest.getDefaultInstance());
-        when(agentGrpcClient.run(any(), any())).thenAnswer(call -> {
-            observer.set(call.getArgument(1));
-            callStarted.countDown();
-            return (AgentGrpcClient.CancellableCall) callCancelled::countDown;
-        });
-        doAnswer(call -> { shadowFinished.countDown(); return 1; })
-                .when(runMapper).completeShadow(any(), any(), any(), any(), any(), anyInt(), anyInt(), anyLong(), any());
-
-        try {
-            service.scheduleShadow(parent, new ChatInvocation(USER_ID, SESSION_ID, parent.getRunId(),
-                    UUID.randomUUID(), 71L, "只读评测问题", "legacy"));
-            assertTrue(callStarted.await(2, TimeUnit.SECONDS));
-
-            service.scheduleShadow(secondParent, new ChatInvocation(USER_ID, SESSION_ID, secondParent.getRunId(),
-                    UUID.randomUUID(), 72L, "另一个只读问题", "legacy"));
-            assertEquals(1, inserted.stream().filter(run -> "shadow".equals(run.getMode())).count());
-
-            service.cancelShadowForForeground();
-            assertTrue(callCancelled.await(2, TimeUnit.SECONDS));
-            assertEquals("shadow", inserted.get(0).getMode());
-            assertEquals(parent.getRunId(), inserted.get(0).getParentRunId());
-            verify(runMapper).requestShadowCancel(inserted.get(0).getRunId(), "foreground_priority");
-
-            observer.get().onError(new RuntimeException("cancelled by foreground"));
-            assertTrue(shadowFinished.await(2, TimeUnit.SECONDS));
-            verify(historyMapper, never()).insert(org.mockito.ArgumentMatchers.argThat(message ->
-                    "assistant".equals(message.getRole()) && inserted.get(0).getRunId().equals(message.getRunId())));
-            verify(glossaryService, never()).recordQueryHits(any(), any(), any());
-            verify(auditService, never()).record(any(), any(), any(), any(), any(), any(), anyMap(), any(),
-                    anyBoolean(), anyLong(), any());
-        } finally {
-            service.closeShadowExecutor();
-        }
     }
 
     @Test
@@ -291,7 +201,7 @@ class AgentRunServiceTest {
     }
 
     @Test
-    void legacyResultUsesOneSharedAssistantPersistenceExit() {
+    void graphResultPersistsOneAssistantWithTrustedContextProvenance() {
         UUID requestId = UUID.randomUUID();
         var memory = org.xianshen.mumirrorb.grpc.gen.CommonProto.ChatMemoryContext.newBuilder()
                 .setMemoryId(UUID.randomUUID().toString()).setContent("assistant provenance")
@@ -309,9 +219,21 @@ class AgentRunServiceTest {
                 anyLong(), anyLong(), any())).thenReturn(1);
         when(sessionMapper.selectById(run.getSessionId())).thenReturn(ChatSession.builder()
                 .id(run.getSessionId()).userId(USER_ID).title("回答问题").build());
-        doReturn(ChatFinalResult.legacyAnswer("旧版回答", java.util.List.of(), java.util.List.of(),
-                java.util.List.of(), "HYBRID"))
-                .when(chatService).runLegacy(any(ChatInvocation.class), any(SseEmitter.class));
+        when(runMapper.recordEventSequence(org.mockito.ArgumentMatchers.eq(run.getRunId()), anyLong())).thenReturn(1);
+        when(agentGrpcClient.buildRequest(accepted.invocation()))
+                .thenReturn(AgentProto.AgentRunRequest.getDefaultInstance());
+        when(agentGrpcClient.run(any(AgentProto.AgentRunRequest.class), any()))
+                .thenAnswer(invocation -> {
+                    StreamObserver<AgentProto.AgentEvent> observer = invocation.getArgument(1);
+                    var event = AgentProto.AgentEvent.newBuilder().setRunId(run.getRunId().toString());
+                    observer.onNext(event.setSeq(1).setDelta(
+                            AgentProto.AgentText.newBuilder().setContent("Graph 回答")).build());
+                    observer.onNext(event.setSeq(2).setCompleted(
+                            AgentProto.AgentCompleted.newBuilder().setAnswerText("Graph 回答")
+                                    .setOutcome("answer").setStopReason("done")).build());
+                    observer.onCompleted();
+                    return (AgentGrpcClient.CancellableCall) () -> {};
+                });
         assertEquals(context, accepted.invocation().assistantContext());
         assertEquals(java.util.List.of(17L, 21L), accepted.invocation().contextSourceMessageIds());
 
@@ -322,26 +244,24 @@ class AgentRunServiceTest {
         ConversationHistory assistant = assistantCaptor.getAllValues().get(1);
         assertEquals("assistant", assistant.getRole());
         assertEquals(run.getRunId(), assistant.getRunId());
-        assertEquals("旧版回答", assistant.getContent());
+        assertEquals("Graph 回答", assistant.getContent());
         assertEquals(new ObjectMapper().createArrayNode().add(17L).add(21L),
                 assistant.getContextSourceMessageIds());
         verify(runMapper).complete(any(), any(), org.mockito.ArgumentMatchers.eq("completed"),
                 org.mockito.ArgumentMatchers.eq("answer"), org.mockito.ArgumentMatchers.eq("done"),
-                org.mockito.ArgumentMatchers.isNull(), anyInt(), anyInt(), anyLong(), anyLong(), any());
+                org.mockito.ArgumentMatchers.eq(""), anyInt(), anyInt(), anyLong(), anyLong(), any());
         assertEquals("completed", run.getStatus());
     }
 
     @Test
     void clientDisconnectCancelsActiveAgentGrpcCall() {
-        engineProperties.setEngine("graph_v2");
-        engineProperties.setGraphEnabledUserIds(java.util.List.of(USER_ID.toString()));
         UUID requestId = UUID.randomUUID();
         StartRunResult accepted = service.startOrFindRun(USER_ID,
                 ChatRequestDTO.builder().question("取消中的新版运行").requestId(requestId).build());
         AgentRun run = accepted.run();
         AtomicBoolean cancelled = new AtomicBoolean();
         when(runMapper.findByRunId(run.getRunId())).thenReturn(run);
-        when(agentGrpcClient.buildRequest(any(ChatInvocation.class), any(AgentRun.class)))
+        when(agentGrpcClient.buildRequest(any(ChatInvocation.class)))
                 .thenReturn(AgentProto.AgentRunRequest.newBuilder().build());
         when(agentGrpcClient.run(any(AgentProto.AgentRunRequest.class), any()))
                 .thenReturn(() -> cancelled.set(true));
@@ -356,9 +276,6 @@ class AgentRunServiceTest {
 
     @Test
     void committedCreateReceiptWinsWhenPythonStreamFailsAfterTheWrite() throws Exception {
-        engineProperties.setEngine("graph_v2");
-        engineProperties.setGraphEnabledUserIds(java.util.List.of(USER_ID.toString()));
-        engineProperties.setCreateRecordEnabled(true);
         UUID requestId = UUID.randomUUID();
         StartRunResult accepted = service.startOrFindRun(USER_ID,
                 ChatRequestDTO.builder().question("帮我记一篇日记：隔离库回执测试")
@@ -375,7 +292,7 @@ class AgentRunServiceTest {
                         java.time.OffsetDateTime.parse("2026-10-20T12:00:00+08:00")));
         when(commandService.findReceiptForRun(USER_ID, run.getRunId()))
                 .thenReturn(java.util.Optional.of(receipt));
-        when(agentGrpcClient.buildRequest(any(ChatInvocation.class), any(AgentRun.class)))
+        when(agentGrpcClient.buildRequest(any(ChatInvocation.class)))
                 .thenReturn(AgentProto.AgentRunRequest.newBuilder().build());
         when(agentGrpcClient.run(any(AgentProto.AgentRunRequest.class), any()))
                 .thenAnswer(invocation -> {
@@ -400,8 +317,6 @@ class AgentRunServiceTest {
 
     @Test
     void cancellationBeforeAgentDispatchBecomesTerminalWithoutStartingPython() throws Exception {
-        engineProperties.setEngine("graph_v2");
-        engineProperties.setGraphEnabledUserIds(java.util.List.of(USER_ID.toString()));
         UUID requestId = UUID.randomUUID();
         StartRunResult accepted = service.startOrFindRun(USER_ID,
                 ChatRequestDTO.builder().question("取消前尚未进入Python").requestId(requestId).build());
@@ -416,7 +331,7 @@ class AgentRunServiceTest {
         assertEquals("cancelled", run.getStatus());
         assertEquals("cancelled_before_dispatch", run.getStopReason());
         verify(runMapper).markCancelled(run.getRunId(), "cancelled_before_dispatch");
-        verify(agentGrpcClient, never()).buildRequest(any(ChatInvocation.class), any(AgentRun.class));
+        verify(agentGrpcClient, never()).buildRequest(any(ChatInvocation.class));
         verify(agentGrpcClient, never()).run(any(AgentProto.AgentRunRequest.class), any());
         verify(emitter, times(2)).send(any(SseEventBuilder.class));
     }
