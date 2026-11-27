@@ -1,6 +1,6 @@
 # Mu-mirror-B 当前现状（唯一维护文档）
 
-> **最后核对：2026-11-14**
+> **最近更新：2026-11-27（Graph 切换与日记审核）**
 > 核对方式：逐项对照 `src/main/java`、`src/main/resources`、`src/test/java` 与当前工作树，**不沿用旧进度文档的结论**。
 > 维护约定：项目只维护这一份"当前真相"。其他文档要么是专题说明，要么是历史决策记录；与代码冲突时，以代码为准，并回来更新本文件。
 > 旧进度文档与 `docs/archive/HANDOVER-2026-09-06.md`不再作为进度依据。
@@ -12,6 +12,8 @@
 新 `/mirror/chat` 请求固定走 `graph_v2/live`，清除 Legacy 对话编排与影子调度。历史 run 和会话保留。AI 整理默认支持整篇日记多段拆分，用户确认前可按片段选择是否索引，确认后的内容沿用只读规则。生产发布须先启用 Graph gRPC 与只读视图，见 [发布与回滚](agent-v2-rollout.md)。
 
 隔离 PostgreSQL 联调以测试模型完成 Graph 流式回答及日记操作卡全流程。两段正文入库，按手工勾选只生成一条索引任务，确认后编辑请求被拒绝。后端全量验证覆盖 591 项，修正 Graph 成功事件断言后 57 项相关回归全部通过；AI 773 项、前端 138 项测试及构建通过。真实模型质量和目标环境容量仍需部署验收。
+
+前端审核支持逐段切换、直接切换联想索引、同一行调整成长分数与填写依据，以及从固定顶栏放弃候选。1440px 桌面、390px 手机及 481×461 矮屏已用本地测试模型联调；验证分段编辑、索引选择、成长入账和放弃确认。界面与操作详见 [前端记录流程](../../Mu-mirror-F/docs/record-workflow.md)。
 
 ## AI 用量从弹窗拆为速览与独立页面（2026-11-14）
 
@@ -144,7 +146,7 @@ Vue 3 前端（Mu-mirror-F）
 | 前端 | 独立仓 | `Mu-mirror-F`（Vue 3） |
 | 部署 | ✅ | `Jenkinsfile`、`deploy/backend-release.sh`、systemd、nginx 配置 |
 
-**本轮状态（2026-11-13）**：`ai` 分支已实施记录选择性索引的 AI、后端与前端适配。`legacy` 继续保留且没有自动切换对话引擎。完整后端测试、AI 全量测试、前端全量测试/构建、隔离浏览器流程、合成样例上的真实模型分类复核及 legacy/graph_v2 各 8 问真实聊天矩阵均已完成；目标运行环境配置与生产迁移仍未验证。部署目标必须按顺序应用 V18，不能把隔离测试库迁移当作生产已升级。
+**历史验收（2026-11-13，Graph 切换前）**：`ai` 分支已实施记录选择性索引的 AI、后端与前端适配。`legacy` 继续保留且没有自动切换对话引擎。完整后端测试、AI 全量测试、前端全量测试/构建、隔离浏览器流程、合成样例上的真实模型分类复核及 legacy/graph_v2 各 8 问真实聊天矩阵均已完成；目标运行环境配置与生产迁移仍未验证。部署目标必须按顺序应用 V18，不能把隔离测试库迁移当作生产已升级。
 
 ---
 
@@ -160,7 +162,7 @@ Vue 3 前端（Mu-mirror-F）
 - `sessionId`：可空；为空时解析/创建**当天**会话。
 - `requestId`：客户端幂等 ID；重连/重试必须复用，用户重新提问要生成新值。
 
-响应不是一次性 JSON，而是 SSE 事件流。**两个引擎共用同一套事件名**：
+响应不是一次性 JSON，而是 SSE 事件流。**Graph 转发以下事件**：
 
 | 事件 | 用途 |
 |---|---|
@@ -173,7 +175,7 @@ Vue 3 前端（Mu-mirror-F）
 | `done` | 结束：sessionId、runId、requestId、engine、status、outcome、route、fallback、created_records、stop_reason、error_code |
 | `error` | 失败：code、partial、message |
 
-### 4.2 请求接纳（两个引擎共用）
+### 4.2 请求接纳
 
 `AgentRunService.startOrFindRun()` 在一个事务里完成：
 
@@ -216,13 +218,13 @@ Java AgentRunService
 - 内部命令入口 `/internal/agent/commands/*` 需要内部令牌 + HMAC 授权，不是普通用户接口。
 - Graph 失败时，本轮按失败或已有的部分结果收尾。
 
-### 4.6 工具注册表（14 只）
+### 4.5 Graph 工具
 
 `ToolRegistry` 自动收集所有 `ToolExecutor` Bean，启动时校验名称唯一、effect 声明一致。
 
-**只读（10）**：`search_records`、`get_stats`、`get_profile`、`get_glossary`、`compare_snapshots`、`find_item`、`recall_item`、`get_coverage`、`list_todos`、`save_item`。
+**Python 只读工具（13）**：`search_records`、`read_record`、`get_stats`、`get_profile`、`get_glossary`、`compare_snapshots`、`find_item`、`recall_item`、`get_coverage`、`list_todos`、`save_item`、`ledger_summary`、`list_ledger_flows`。
 
-**准备写（4）**：`prepare_record`、`prepare_todo`、`prepare_memory_change`、`prepare_growth_adjustment`。
+**准备写（5）**：`prepare_record`、`prepare_todo`、`prepare_memory_change`、`prepare_growth_adjustment`、`prepare_ledger_record`。
 
 Java 向 Graph 下发 `PREPARE_WRITE` 工具。Graph 使用 Python 的只读工具访问授权视图。
 
@@ -234,7 +236,7 @@ Java 向 Graph 下发 `PREPARE_WRITE` 工具。Graph 使用 Python 的只读工�
 - **遗忘**：不提供直接删除 HTTP 端点；由 `MemoryActionHandler` 执行操作卡，写入 `chat_source_exclusions` 墓碑。被遗忘消息的**原始历史仍可查看**，但不会进入后续模型上下文；墓碑只存来源 ID，不复制正文。
 - **来源 lineage**：assistant 消息保存 `context_source_message_ids`；镜像快照有 `chat_lineage_known`，迁移来的旧快照在未重建前视为 lineage 不完整。
 
-### 4.8 统一落库出口
+### 4.7 统一落库出口
 
 无论哪个引擎，assistant 消息、来源、工具轨迹、文件引用、创建记录、run 终态、会话更新时间都由 `AgentRunService.finish()` 在一个事务里提交。这样"模型输出"和"持久化事实"不会各写一套。
 
@@ -298,7 +300,7 @@ V18 之后继续执行 V19 账本、V20 周期/愿望和 V21 AI 用量。新库�
 - 最终真实浏览器：1440px 桌面及 390px 手机均通过；真实 API 校验 96/24 目录、普通/镀层独立确认、8/10 展架保存刷新、真实情绪/类型筛选、总结来源、三类滚底事实，浏览器错误 0。截图和 proof.json 在前端 .verify/achievement-complete/。
 - 完成计划已移至 docs/archive/plans/2026-11-12-achievement-implementation.md；规则、接口与发布步骤见成就专题，不再沿用旧的34/56枚状态。
 
-## 10. 选择性索引验收（2026-11-13）
+## 10. 选择性索引历史验收（2026-11-13，Graph 切换前）
 
 - 推送前再次完整复核：后端 647/647、AI 807/807、前端 99/99，均 0 失败、0 跳过；前端构建、upload 同步、跨端 proto 业务声明及待提交文档 73 个链接检查通过。后端使用新建且符合命名保护的隔离库，AI 使用独立 reader 夹具，临时库/角色均已移除。证据在三仓外 `_mirror_verification_archive_20261113/publish/`；早期密码/测试库命名预检失败与最后完整通过日志一并保留。未重跑真实模型聊天矩阵或浏览器全流程，本次仍沿用下方已记录的验收边界。
 - 最终补齐独立 PostgreSQL reader 夹具后，AI 完整套件 **807 通过、0 失败、0 跳过**，包含新超时预算回归及上一轮跳过的 18 项。临时视图只读角色已移除；手工验证库和运行服务未受影响。最终证据：`.verify/record-selective-index/ai-full-postgres-after-diary-fix.log`、`ai-full-postgres-after-diary-fix-grants.log`。下方 789/18 与 805/805 保留为此前轮次记录。

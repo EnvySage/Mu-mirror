@@ -12,7 +12,7 @@
 | [LOCAL-ENV](LOCAL-ENV.md) | 两台机器的端口、数据库、本地覆盖与同步流程 |
 | [ONBOARDING](ONBOARDING.md) | 接手路线：从对话链路开始读懂系统 |
 | [shared-protocol](shared-protocol.md) | gRPC 契约变更登记，改 proto 必须更新 |
-| [agent-v2-rollout](agent-v2-rollout.md) | graph_v2 灰度、回滚与验收门槛 |
+| [agent-v2-rollout](agent-v2-rollout.md) | Graph 单链路发布、只读角色、验收及配套回滚 |
 | [achievements-operations](achievements-operations.md) | 成就 V16/V17 升级、接口与维护 |
 | [成就四批实施归档](archive/plans/2026-11-12-achievement-implementation.md) | 已完成四批的范围与历史验收 |
 | [achievement-plating-rules](achievement-plating-rules.md) | 24 项隐藏镀层内部规则（不导入前端） |

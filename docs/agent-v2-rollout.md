@@ -9,7 +9,7 @@ The SQL lives in this repository:
 - `src/main/resources/db/migration-v3-record-ai-authorization.sql` adds the record authorization boundary used by the views.
 - `src/main/resources/db/migration-v4-mirror-archive-lineage.sql` through `migration-v10-daily-memory.sql` are the current growth redesign sequence.
 - `src/main/resources/db/migration-v11-agent-v2.sql` creates the `mirror_ai` security-barrier views and Java run/command-receipt tables after that sequence.
-- `deploy/agent-reader-role.sql` hardens a pre-provisioned reader role and grants SELECT on the eight named views only.
+- `deploy/agent-reader-role.sql` hardens a pre-provisioned reader role and grants SELECT on the named views, including `ledger_cashflows` when present.
 
 Before the first migration, use an approved test database and take a restorable backup. Example commands from this checkout:
 
@@ -27,9 +27,9 @@ Provision a dedicated login role and its password with the secret manager, then 
 psql "$MIRROR_DB_ADMIN_DSN" -v ON_ERROR_STOP=1 -v reader_role=mirror_ai_reader -f deploy/agent-reader-role.sql
 ```
 
-The role script revokes inherited memberships and broad schema/table/sequence grants for that role. Use a dedicated account. Verify the app's actual PostgreSQL major version in a test environment, view definitions and grants, the no-DML boundary, and successful/denied reads before release. The local Task9 write E2E used PostgreSQL 16.15 but did not test this view migration. The destructive fixture at the Python test path is synthetic-only and must never be applied to an application database.
+The role script revokes inherited memberships and broad schema/table/sequence grants for that role. Use a dedicated account. Verify the app's actual PostgreSQL major version in a test environment, view definitions and grants, the no-DML boundary, and successful/denied reads before release. The November local acceptance used an isolated PostgreSQL and a test model. It does not replace the target deployment checks. The destructive fixture at the Python test path is synthetic-only and must never be applied to an application database.
 
-The existing `deploy/backend-release.sh` performs a database dump before its selected migration. Apply the numbered migrations in order; the script accepts one `MIGRATION` file per run, so select the required file explicitly for each step. The release script rolls back the application symlink on health failure; it deliberately does not roll back schema or user data.
+The existing `deploy/backend-release.sh` backs up the database before replaying its configured baseline and the V13, V18, V19 and V20 migrations. Check all applied versions for the target database and apply any missing numbered migrations in order, including V21 for usage accounting. The release script rolls back the application symlink on health failure; it deliberately does not roll back schema or user data.
 
 ## Graph-only release order
 
