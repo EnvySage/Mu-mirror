@@ -1,5 +1,30 @@
 # Mu-mirror-B 参考：API、配置与测试
 
+## 今日自律（V25）
+
+以下路径使用 `/api` 前缀和当前登录身份。业务日期为北京时间。
+
+| 方法与路径 | 参数与结果 |
+| --- | --- |
+| `GET /discipline/days/{date}` | `today` 或 ISO 日历日期。返回 `date`、当前日 `today`、`editable`、`completed`、`total` 和 `items`。超过当前日返回 400。无任务返回空清单。 |
+| `POST /discipline/items` | `title` 为单行，最多 120 字，`repeat` 为 `DAILY` 或 `ONCE`。页面同时传入选中日 `date` 以防跨日提交。省略日期时使用写入锁后的当前日。 |
+| `PATCH /discipline/days/{date}/items/{itemId}` | `scope` 为 `TODAY` 或 `FUTURE`，`operation` 为 `RENAME` 或 `REMOVE`。传 `expectedVersion`，更名时传 `title`。已勾选的当天任务改名须传 `confirmReset: true`。 |
+| `PUT /discipline/days/{date}/items/{itemId}/completion` | 传 `completed` 和 `expectedVersion`。已处于请求目标状态时，重复提交可返回当前结果。版本冲突和跨日操作返回 409，账号无权访问的任务返回 404。 |
+
+明细含稳定任务 `id`、当日标题、重复类型、状态、完成时间和版本。今天跳过的项从分母移除。每天项的未来调整从次日生效，保留当日状态。历史清单随北京时间换日立即只读，即使归档尚未运行，也能从当时生效的版本读取。
+
+新库执行 `schema.sql`。V24 库先确认 PostgreSQL 提供 `btree_gist`，用迁移账号在事务中执行 `migration-v25-daily-discipline.sql`。发布脚本将 V25 接在 V24 后。应用启动和现有北京时间 01:00 触发后，归档在独立线程按批补齐历史，保留已有勾选及跳过明细。失败批可在下次启动或夜间补跑。验证仅使用可丢弃 PostgreSQL 库，与旧浏览器联调库分离。
+
+Graph 通过短期签名授权调用 `GET /internal/agent/commands/discipline-day/{date}?runId=…`。Java 核对当前运行、账号、会话和命令范围，返回单日状态和标题。Java 需配置 `MIRROR_AGENT_COMMAND_HMAC_KEY`（至少 32 字节），AI 需配置指向该 Java 实例的 `MIRROR_AGENT_COMMAND_BASE_URL`。聊天提议 `discipline.set_completion` 复用现有操作卡确认与取消接口。提议时按用户本轮原文定位当天任务，确认时校验卡片日期和任务版本。
+
+## 日记回忆和个人说明（V22、V23）
+
+- 今日会话和历史详情的 `messages` 按持久化消息 ID 升序返回。消息时间用于展示，即使时间相同或数据库时间与写入顺序不一致也按消息序号回放。
+- `MIRROR_DIARY_RECALL_POLICY=baseline|evidence` 在 AI 端切换 Graph 读策略，默认 `baseline`。Java 的授权复核及写入确认继续生效。诊断配置及 REST 路径见「日记回忆开发诊断」。
+- `GET /glossary/revisions` 返回当前用户尚有效、来源仍可读且版本仍匹配的待审操作卡。确认和忽略复用 `/assistant/actions/{id}/confirm` 和 `/assistant/actions/{id}/cancel`。卡片有效七天。确认时重新核对词条版本、来源及其正文版本。旧词条来源无法核实时留在管理页，用户可手动编辑确认。版本历史从迁移或创建时开始，沿用当前来源权限。
+- 日报使用具备当前授权的确认稿，保存实际采用的片段 ID 和正文版本。只有一个片段且不超过 160 个 Unicode 码点时直接保留该片段。其余通过日报专用提示生成，模型输出含追问时保留原有日报。依赖失效后隐藏日报，可用有效来源重新生成。有依据的日记出处在重放时按当前授权复核。
+- V21 库按顺序执行 `migration-v22-personal-statements.sql`、`migration-v23-diary-report-lineage.sql`，新库执行 `schema.sql`。发布脚本在首次升级时停止旧服务并在一个事务中应用 V22/V23。新产物探活失败时，只能自动回到兼容 V23 的产物。回退读策略使用 AI 开关并保留数据库迁移。测试库可以执行 `src/test/resources/db/diary-memory-rollout.sql` 核验版本门禁、编辑重授权、资料撤权与历史遗忘。
+
 ## AI 用量（V21）
 
 三个只读接口均返回当前认证用户的 `R.data`，拒绝客户端写入用量。后端 JSON 使用 camelCase，前端公共请求层转换为 snake_case。
@@ -18,7 +43,7 @@ credits 为 `{channelKey,channelName,unit,amount}` 数组，amount 始终是十�
 
 `UsageReportTest` 覆盖类型、版本、截断、未知与精确小数；`UsageDatabaseTest` 使用真实 PostgreSQL 和本地 gRPC 覆盖业务回滚、幂等、用户隔离、上海日界、游标、聊天归集及三客户端/后台入口。数据库需 `MIRROR_TEST_DB_URL/USERNAME/PASSWORD`，库名必须以 `codex_assistant_growth_test_` 开头；每次使用随机 usage_fixture schema，结束只清理该 schema。未设置数据库变量会跳过数据库测试，不能当作通过。
 
-完整测试同时需要在该安全库预装 `schema.sql`，并令 `SPRING_DATASOURCE_URL/USERNAME/PASSWORD` 指向同库，给应用上下文提供测试 `JWT_SECRET`。用量定向命令为 `mvnw.cmd "-Dtest=UsageReportTest,UsageDatabaseTest,UsageGrpcDatabaseTest" test`；`UsageGrpcDatabaseTest` 通过真实本地 gRPC 校验 metadata、模型档案弱身份绑定、流结束落库及 Embedding 排除。现有发布前提测试在 Windows 优先查找 D 盘或 Program Files 下的 Git Bash，避免 System32 的 WSL 启动器改变命令语义。
+完整测试同时需要在该安全库预装 `schema.sql`，并令 `SPRING_DATASOURCE_URL/USERNAME/PASSWORD` 指向同库，给应用上下文提供测试 `JWT_SECRET` 和毫秒单位的 `JWT_EXPIRATION`。用量定向命令为 `mvnw.cmd "-Dtest=UsageReportTest,UsageDatabaseTest,UsageGrpcDatabaseTest" test`；`UsageGrpcDatabaseTest` 通过真实本地 gRPC 校验 metadata、模型档案弱身份绑定、流结束落库及 Embedding 排除。现有发布前提测试在 Windows 优先查找 D 盘或 Program Files 下的 Git Bash，避免 System32 的 WSL 启动器改变命令语义。
 
 `UsagePeriodsDatabaseTest` 用真实回执库和 MockMvc 同时验证 tasks/summary 的 today、month、all、自定义范围覆盖、范围内游标分页和非法周期拒绝；最近轮询未传 period 的行为保持 all。全量账本计划测试还需 `MIRROR_LEDGER_PLANNING_TEST_DB_URL/USERNAME/PASSWORD`，其中 URL 必须指向独立的 `mirror_ledger_planning_test`；不要将它指向业务库。
 
@@ -52,6 +77,8 @@ credits 为 `{channelKey,channelName,unit,amount}` 数组，amount 始终是十�
 | `TarotController` | `/tarot` | `GET /cards`、`GET /history`、`GET /daily`、`POST /daily/draw`、`GET /daily/requests/{id}`、`POST /readings`、`GET /readings/latest`、`GET /readings/{id}`、`POST /readings/{id}/analyses`、`GET /analyses/{id}`、`GET /readings/{id}/analyses`、`GET /collection`、`GET/PUT /preferences` |
 | `AchievementController` | `/achievements` | `GET /`、`GET /pending`、`POST /acknowledge`、`GET/PUT /showcase`、`POST /activity` |
 | `AgentCommandController` | `/internal/agent/commands` | `POST /create-record`、`GET /receipts/{callId}`（内部服务令牌 + HMAC，不是普通 JWT 接口） |
+
+聊天明确谈到塔罗或表达情绪时，可附带当前账号上海自然日内最近抽取的每日牌或问题牌。明确点名每日牌或问题牌时，仅查找对应类型。闲聊中同一会话每天最多提供一次牌面，可要求停止或恢复主动提及。聊天上下文只带牌名、正逆位、目录牌义及抽牌标识和时间，问题与解读正文仍通过塔罗接口读取。
 
 ---
 
@@ -134,3 +161,11 @@ AI 发起写入使用 `ledger.create` 操作卡，Graph 查询使用 `ledger_sum
 ## Android 客户端来源
 
 Android Capacitor 客户端从 `https://localhost` 发起跨域 API 请求，使用现有 Bearer Token。Spring 的 CORS 路径相对于 `/api` 上下文，允许预检并向客户端暴露导出的 `Content-Disposition`。若网关终止 TLS，配置后端的 `MIRROR_WEB_ORIGIN` 为 H5 的公开来源，包含协议与非默认端口。
+
+## 日记回忆开发诊断
+
+B 开启 `MIRROR_DIARY_RECALL_DIAGNOSTICS_ENABLED=true`，AI 开启 `MIRROR_DIARY_RECALL_DIAGNOSTICS=true`。本人可读取 `GET /mirror/runs/{runId}/diary-recall-diagnostics`。返回类型、日期、候选及已读片段 ID 和结果，按当前授权裁剪。本人读取会话详情时，已关联运行的回复带 `runId`。没有回忆轨迹时，前端通过普通运行状态接口读取 `status`、`outcome`、`stopReason` 和 `errorCode`。F 仅在本地开发且设置 `VITE_DIARY_RECALL_DIAGNOSTICS=true` 时展示诊断入口。
+
+### 五维首次设置
+
+应用 V24 后，GET /growth/axes 返回 configured、version、locked、axes 和 config。configured=false 时 axes 是可供选择的预览，version 为 0。PUT /growth/axes 保存完整五维并启用；首次保存也可以使用未修改的经典预设。日记准备未设置时不给模型成长维度，不影响正文和待办建议。手动成长入账要求已启用。V24 保留旧自定义与成长账本，只有自动默认定义且无账本的账号需确认一次。

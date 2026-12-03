@@ -1,6 +1,7 @@
 package org.xianshen.mumirrorb.mapper;
 
 import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Options;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 import org.xianshen.mumirrorb.pojo.DO.Chunk;
@@ -147,23 +148,19 @@ public interface DailySummaryMapper {
      * createdAt 用 TO_CHAR 出字符串，避免 text → OffsetDateTime 的隐式转换坑。</p>
      */
     @Select("""
-            SELECT r.id AS recordId, c.segment AS content,
-                   TO_CHAR(r.created_at, 'HH24:MI') AS createdAt
-            FROM records r
-            JOIN chunks c ON c.record_id = r.id AND c.user_id = r.user_id
+            SELECT r.id AS "recordId", c.segment AS content,
+                   c.id AS "chunkId", c.content_version AS version,
+                   TO_CHAR(r.created_at AT TIME ZONE 'Asia/Shanghai', 'HH24:MI') AS "createdAt"
+            FROM records r JOIN chunks c ON c.record_id=r.id AND c.user_id=r.user_id
             WHERE r.user_id = #{userId}::uuid
-              AND r.deleted_at IS NULL
-              AND r.source = 'user'
-              AND r.status = 'done'
-              AND c.ai_memory_approved = TRUE AND NULLIF(btrim(c.segment), '') IS NOT NULL
-              AND record_ai_is_readable(r.id)
-              AND c.segment IS NOT NULL
-              AND c.segment <> ''
               AND r.created_at >= #{dayStart}
               AND r.created_at < #{dayEnd}
+              AND record_ai_is_readable(r.id)
+              AND c.ai_memory_approved AND NULLIF(btrim(c.segment), '') IS NOT NULL
             ORDER BY r.created_at ASC, c.id ASC
             LIMIT 30
             """)
+    @Options(useCache = false, flushCache = Options.FlushCachePolicy.TRUE)
     List<Map<String, Object>> selectDayRecords(@Param("userId") UUID userId,
                                                @Param("dayStart") OffsetDateTime dayStart,
                                                @Param("dayEnd") OffsetDateTime dayEnd);

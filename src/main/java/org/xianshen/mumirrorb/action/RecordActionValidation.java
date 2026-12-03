@@ -99,7 +99,8 @@ final class RecordActionValidation {
 
     protected void validateDraftShape(JsonNode draft) {
         Set<String> allowed = Set.of("sourceRecordId", "sourceRecordVersion", "rawContent", "finalContent", "mode",
-                "privateInput", "preparationStatus", "preparationError", "axesVersion", "growthSuggestions", "todoSuggestions", "segments", "indexPolicyVersion");
+                "privateInput", "preparationStatus", "preparationError", "axesVersion", "growthSuggestions", "todoSuggestions", "segments", "indexPolicyVersion",
+                "suggestionStatus", "suggestionError", "suggestedAxesVersion", "suggestedGrowth");
         if (draft == null || !draft.isObject()) throw owner.invalid("recordDraft 必须为对象");
         draft.fieldNames().forEachRemaining(field -> { if (!allowed.contains(field)) throw owner.invalid("recordDraft 不允许字段: " + field); });
         if (draft.has("privateInput") && !draft.get("privateInput").isBoolean()) throw owner.invalid("privateInput 必须为布尔值");
@@ -109,7 +110,7 @@ final class RecordActionValidation {
                 || draft.get("indexPolicyVersion").intValue() > 1)) throw owner.invalid("indexPolicyVersion 必须为0或1整数");
         JsonNode segments = draft.get("segments");
         if (segments != null && segments.isArray()) {
-            Set<String> segmentAllowed = Set.of("draftId", "text", "title", "summary", "contentType", "moods", "keywords", "tags", "taskStatus", "memoryEnabled", "todoEnabled", "embeddingEnabled", "embeddingReason");
+            Set<String> segmentAllowed = Set.of("draftId", "text", "title", "summary", "contentType", "moods", "keywords", "tags", "taskStatus", "memoryEnabled", "todoEnabled", "embeddingEnabled", "embeddingReason", "polishedText");
             for (JsonNode segment : segments) {
                 if (!segment.isObject()) throw owner.invalid("片段必须为对象");
                 if (segment.has("todoEnabled") && !segment.get("todoEnabled").isBoolean()) throw owner.invalid("todoEnabled 必须为布尔值");

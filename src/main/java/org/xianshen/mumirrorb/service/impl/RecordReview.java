@@ -201,7 +201,8 @@ final class RecordReview {
         }
         record.setUserReviewed(true);
         record.setUpdatedAt(OffsetDateTime.now());
-        if (approvedIds.isEmpty() || growthAdjustments == null || growthAdjustments.isEmpty()) {
+        if (approvedIds.isEmpty() || growthAdjustments == null || growthAdjustments.isEmpty()
+                || owner.growthService == null || !owner.growthService.axesConfigured(userId)) {
             record.setGrowthSuggestions("[]"); record.setGrowthAxesVersion(0L);
         } else {
             long currentAxesVersion = owner.growthService.axesVersion(userId);

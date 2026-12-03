@@ -14,6 +14,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import org.xianshen.mumirrorb.agent.ChatInvocation;
+import org.xianshen.mumirrorb.agent.AgentWriteGrantService;
 import org.xianshen.mumirrorb.config.AgentProperties;
 import org.xianshen.mumirrorb.grpc.gen.AgentProto;
 import org.xianshen.mumirrorb.grpc.gen.AgentRunnerGrpc;
@@ -37,6 +38,7 @@ public class AgentGrpcClient {
     private final AgentProperties properties;
     private final AiGrpcClient aiGrpcClient;
     private final ToolRegistry toolRegistry;
+    private final AgentWriteGrantService grants;
     private ManagedChannel channel;
 
     @PostConstruct
@@ -68,6 +70,7 @@ public class AgentGrpcClient {
                 .setLoopBudgetMs(properties.getLoopBudgetMs())
                 .setHalfLifeDays(30.0);
         request.addAllPrepareTools(toolRegistry.prepareWriteProtoSpecs());
+        grants.authorizeDisciplineRead(invocation).ifPresent(request::setDisciplineReadGrant);
         return request.build();
     }
 

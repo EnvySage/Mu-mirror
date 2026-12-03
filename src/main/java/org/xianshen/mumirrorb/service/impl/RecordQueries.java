@@ -116,7 +116,11 @@ final class RecordQueries {
                         .isNull(Record::getDeletedAt)
         );
 
-        if (record == null) {
+        if (record == null || ("system".equals(record.getSource())
+                && owner.chunkMapper.exists(new LambdaQueryWrapper<Chunk>()
+                .eq(Chunk::getRecordId, recordId).eq(Chunk::getUserId, userId)
+                .apply("metadata->>'contentType' = 'daily_summary'")
+                .apply("NOT daily_recap_is_current(metadata,user_id)")))) {
             throw new BusinessException(ResultCode.RECORD_NOT_FOUND, "记录不存在或已被删除");
         }
 

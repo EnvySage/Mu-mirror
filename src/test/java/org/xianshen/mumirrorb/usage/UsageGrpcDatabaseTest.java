@@ -128,7 +128,8 @@ class UsageGrpcDatabaseTest extends UsageDatabaseFixture {
             new org.xianshen.mumirrorb.grpc.TarotGrpcClient(channel,client).analyze(user,org.xianshen.mumirrorb.grpc.gen.TarotProto.TarotAnalyzeRequest.getDefaultInstance());
             client.embed(user,"fixture");client.getModelInfo(user);
             var agent=new org.xianshen.mumirrorb.grpc.AgentGrpcClient(new org.xianshen.mumirrorb.config.AgentProperties(),client,
-                    org.mockito.Mockito.mock(org.xianshen.mumirrorb.tools.ToolRegistry.class));
+                    org.mockito.Mockito.mock(org.xianshen.mumirrorb.tools.ToolRegistry.class),
+                    org.mockito.Mockito.mock(org.xianshen.mumirrorb.agent.AgentWriteGrantService.class));
             org.springframework.test.util.ReflectionTestUtils.setField(agent,"channel",channel);
             List<UUID> graphTasks=new ArrayList<>();
             for (int index = 0; index < 2; index++) {

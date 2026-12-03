@@ -126,6 +126,7 @@ final class AgentRunCompletion {
                 .vaultRefs(result.vaultRefs()).createdRecords(result.createdRecords())
                 .isFallback(result.fallback()).contextSourceMessageIds(owner.objectMapper.valueToTree(contextSourceMessageIds))
                 .createdAt(OffsetDateTime.now(owner.ZONE)).build();
+        owner.applyDiaryVisibility(run.getUserId(), assistant);
         owner.historyMapper.insert(assistant);
         ChatSession session = owner.sessionMapper.selectById(run.getSessionId());
         if (session == null || !run.getUserId().equals(session.getUserId())) {

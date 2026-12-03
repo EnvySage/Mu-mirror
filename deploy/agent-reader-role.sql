@@ -75,6 +75,11 @@ SELECT 'GRANT SELECT ON mirror_ai.ledger_cashflows TO ' || quote_ident(:'reader_
 WHERE to_regclass('mirror_ai.ledger_cashflows') IS NOT NULL
 \gexec
 
+SELECT format('GRANT SELECT ON %I.%I TO %I', 'mirror_ai', name, :'reader_role')
+FROM (VALUES ('glossary_term_history'), ('chat_memory_history')) views(name)
+WHERE to_regclass(format('mirror_ai.%I', name)) IS NOT NULL
+\gexec
+
 SELECT
     current_database() AS database_name,
     :'reader_role' AS reader_role,

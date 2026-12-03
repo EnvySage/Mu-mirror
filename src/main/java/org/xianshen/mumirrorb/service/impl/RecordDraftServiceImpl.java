@@ -35,6 +35,15 @@ public class RecordDraftServiceImpl implements RecordDraftService {
 
     @Override
     public RecordDraftDTO prepare(UUID userId, RecordDraftDTO input) {
+        return prepare(userId, input, false);
+    }
+
+    @Override
+    public RecordDraftDTO prepareCore(UUID userId, RecordDraftDTO input) {
+        return prepare(userId, input, true);
+    }
+
+    private RecordDraftDTO prepare(UUID userId, RecordDraftDTO input, boolean core) {
         if (userId == null || input == null) throw new IllegalArgumentException("缺少用户或记录候选");
         String raw = input.getRawContent();
         if (raw == null || raw.isBlank()) throw new IllegalArgumentException("记录内容不能为空");
@@ -65,14 +74,18 @@ public class RecordDraftServiceImpl implements RecordDraftService {
         draft.setMode("AI_ASSISTED");
         try {
             String referenceDate = LocalDate.now(RECORD_ZONE).toString();
-            String context = ledgerDiaryContext == null ? raw
+            String context = core || ledgerDiaryContext == null ? raw
                     : ledgerDiaryContext.withLinkedFacts(userId, input.getSourceRecordId(), raw);
             boolean selective = draft.getIndexPolicyVersion() == 1;
-            RecordProcessorProto.ClassifyResponse response = selective
-                    ? aiGrpcClient.classify(userId, context, true, referenceDate)
+            RecordProcessorProto.ClassifyResponse response = core
+                    ? aiGrpcClient.diaryCore(userId, raw, !selective, referenceDate)
+                    : selective ? aiGrpcClient.classify(userId, context, true, referenceDate)
                     : aiGrpcClient.classifySingle(userId, context, null, referenceDate);
             if (response.getSkip() || response.getItemsCount() == 0)
                 throw new IllegalStateException(response.getSkipReason().isBlank() ? "分类未返回候选" : response.getSkipReason());
+            if (core && !withoutWhitespace(raw).equals(withoutWhitespace(response.getItemsList().stream()
+                    .map(RecordProcessorProto.ClassifyItem::getContent).collect(java.util.stream.Collectors.joining()))))
+                throw new IllegalStateException("整理正文与原文不一致");
             List<RecordDraftDTO.Segment> segments = new ArrayList<>();
             List<java.util.Map<String,Object>> todos = new ArrayList<>();
             for (RecordProcessorProto.ClassifyItem item : response.getItemsList()) {
@@ -81,6 +94,13 @@ public class RecordDraftServiceImpl implements RecordDraftService {
                     throw new IllegalStateException("拆分片段缺少正文");
                 String resolved = TimeSubstitutionApplier.apply(body, item.getTimeSubstitutionsList());
                 RecordDraftDTO.Segment segment = segment(item, resolved);
+                if (core) segment.setTodoEnabled(false);
+                if (selective && body.equals(resolved) && item.hasPolishedText()
+                        && !item.getPolishedText().isBlank() && item.getPolishedText().length() <= 2000
+                        && body.replaceAll("(?U)\\s+", " ").strip().equals(
+                            item.getPolishedText().replaceAll("(?U)\\s+", " ").strip())) {
+                    segment.setPolishedText(item.getPolishedText());
+                }
                 segment.setEmbeddingEnabled(!selective || !item.hasEmbeddingEnabled() || item.getEmbeddingEnabled());
                 if (selective && !item.getEmbeddingReason().isBlank())
                     segment.setEmbeddingReason(item.getEmbeddingReason().substring(0, Math.min(200,item.getEmbeddingReason().length())));
@@ -104,6 +124,11 @@ public class RecordDraftServiceImpl implements RecordDraftService {
             draft.setSegments(segments);
             draft.setFinalContent(String.join("\n",segments.stream().map(RecordDraftDTO.Segment::getText).toList()));
             draft.setTodoSuggestions(todos);
+            draft.setPreparationStatus("READY");
+            if (core) {
+                draft.setSuggestionStatus("PENDING");
+                return draft;
+            }
             draft.setAxesVersion(Math.toIntExact(aiGrpcClient.growthAxesVersion(userId)));
             var allowedAxes = aiGrpcClient.growthAxisIds(userId);
             draft.setGrowthSuggestions(response.getGrowthSuggestionsList().stream().filter(s -> allowedAxes.contains(s.getDimensionId())).map(s -> {
@@ -114,9 +139,50 @@ public class RecordDraftServiceImpl implements RecordDraftService {
             draft.setPreparationError(null);
         } catch (Exception e) {
             log.warn("记录候选分类失败，降级为待确认的仅保存候选: {}", e.getMessage());
-            saveOnly(draft, e.getMessage());
+            saveOnly(draft, core ? "未生成可审核的正文。可以重试，或仅保存原文。" : e.getMessage());
         }
         return draft;
+    }
+
+    private static String withoutWhitespace(String value) {
+        return value.replaceAll("(?U)\\s+", "");
+    }
+
+    @Override
+    public void addSuggestions(UUID userId, RecordDraftDTO draft) {
+        long axesVersion = aiGrpcClient.growthAxesVersion(userId);
+        var response = aiGrpcClient.diarySuggestions(userId,
+                draft.getSegments().stream().map(RecordDraftDTO.Segment::getText).toList());
+        if (response == null) {
+            draft.setSuggestionStatus("NONE");
+            return;
+        }
+        if (response.getSkip() || response.getItemsCount() != draft.getSegments().size()
+                || axesVersion != aiGrpcClient.growthAxesVersion(userId))
+            throw new IllegalStateException("建议与当前日记或成长维度不一致");
+        var axes = aiGrpcClient.growthAxisIds(userId);
+        draft.setSuggestedGrowth(response.getGrowthSuggestionsList().stream()
+                .filter(s -> axes.contains(s.getDimensionId()) && s.getPoints() >= 0 && s.getPoints() <= 5)
+                .<Object>map(s -> java.util.Map.of("dimensionId", s.getDimensionId(),
+                        "points", s.getPoints(), "reason", s.getReason())).toList());
+        draft.setSuggestedAxesVersion(axesVersion);
+        var todos = new java.util.LinkedHashMap<Long, java.util.Map<String,Object>>();
+        if (todoRegistryService != null) for (var item : response.getItemsList()) {
+            if (!item.hasRefersToTodo()) continue;
+            var ref = item.getRefersToTodo();
+            try {
+                var todo = todoRegistryService.ownedActive(userId, ref.getTodoId());
+                String status = ref.getSuggestedStatus().toLowerCase(java.util.Locale.ROOT);
+                if (List.of("not_started", "in_progress", "completed").contains(status)
+                        && !"completed".equals(todo.getCurrentStatus()) && !status.equals(todo.getCurrentStatus()))
+                    todos.putIfAbsent(todo.getId(), java.util.Map.of("todoId", todo.getId(), "title",
+                            todo.getTitle(), "currentStatus", todo.getCurrentStatus(), "suggestedStatus", status));
+            } catch (org.xianshen.mumirrorb.common.exception.BusinessException ignored) {
+                // A hint whose target disappeared while the model ran is no longer relevant.
+            }
+        }
+        draft.setTodoSuggestions(new ArrayList<>(todos.values()));
+        draft.setSuggestionStatus("READY");
     }
 
     private void saveOnly(RecordDraftDTO draft, String reason) {

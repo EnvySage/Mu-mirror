@@ -43,6 +43,12 @@ import java.util.UUID;
 public class GlossaryController {
 
     private final GlossaryService glossaryService;
+    private final org.xianshen.mumirrorb.service.impl.GlossaryRevisions revisions;
+
+    @GetMapping("/revisions")
+    public R<List<org.xianshen.mumirrorb.pojo.VO.ActionProposalVO>> listRevisions() {
+        return R.ok("查询成功", revisions.list(getCurrentUserId()));
+    }
 
     private UUID getCurrentUserId() {
         String userIdStr = (String) SecurityContextHolder.getContext()

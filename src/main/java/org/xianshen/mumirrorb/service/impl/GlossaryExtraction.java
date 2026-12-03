@@ -36,6 +36,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 import static org.xianshen.mumirrorb.service.impl.GlossaryServiceImpl.*;
 
@@ -97,6 +99,8 @@ final class GlossaryExtraction {
                 .eq(Chunk::getUserId, userId)
                 .in(Chunk::getRecordId, userRecordIds)
                 .eq(Chunk::getAiMemoryApproved, true)
+                .apply("EXISTS (SELECT 1 FROM mirror_ai.record_chunks readable "
+                        + "WHERE readable.user_id=chunks.user_id AND readable.chunk_id=chunks.id)")
                 .isNotNull(Chunk::getSegment)
                 .orderByDesc(Chunk::getUserEdited)
                 .orderByDesc(Chunk::getCreatedAt)
@@ -131,7 +135,7 @@ final class GlossaryExtraction {
             return List.of();
         }
 
-        // 5. 候选落库：new → pending 新行；evidence → 已有 pending 行计数 +1；update → 打回 pending 等确认
+        Map<Long, Chunk> corpusById = corpus.stream().collect(Collectors.toMap(Chunk::getId, Function.identity()));
         OffsetDateTime now = OffsetDateTime.now(owner.ZONE);
         List<UserTermVO> created = new ArrayList<>();
         for (RecordProcessorProto.ExtractTermsReply.TermCandidate c : candidates) {
@@ -139,29 +143,31 @@ final class GlossaryExtraction {
                 continue;
             }
             String term = c.getTerm().trim();
+            Chunk source = corpusById.get(c.getSourceChunkId());
             if (!"new".equals(c.getKind()) || known.contains(term)) {
-                // evidence/update 只对已有词生效；update 打回 pending（第 3 节分级）
-                if ("update".equals(c.getKind())) {
-                    owner.applyUpdateCandidate(userId, term, c, known, now);
-                } else if ("evidence".equals(c.getKind())) {
+                if ("evidence".equals(c.getKind())) {
                     owner.applyEvidence(userId, term, c, now);
+                } else if ("update".equals(c.getKind()) && owner.glossaryRevisions != null) {
+                    UserTerm current = existingConfirmed.stream().filter(t -> term.equals(t.getTerm())).findFirst().orElse(null);
+                    owner.glossaryRevisions.propose(userId, current, source, c);
                 }
                 continue;
             }
-            // 佐证归属校验（2026-09-23）：LLM 给的 chunk_id 必须真实存在且属于该用户，
-            // 否则两列一起留空——宁可没有"查看原文"链接，不可跳到别人的记录上
-            Chunk source = owner.ownedSourceChunk(userId, c.getSourceChunkId());
+            if (source == null || source.getContentVersion() == null
+                    || !owner.termMapper.isReadableSource(userId, source.getRecordId(), source.getId(), source.getContentVersion())) continue;
             UserTerm entity = UserTerm.builder()
                     .userId(userId)
                     .term(term)
                     .aliases(owner.normalizeAliases(c.getAliasesList()))
                     .description(c.getDescription())
                     .status("pending")
+                    .origin("diary")
                     .queryHitCount(0)
                     .contentHitCount(1)
                     .lastSeenAt(now)
-                    .sourceChunkId(source == null ? null : source.getId())
-                    .sourceRecordId(source == null ? null : source.getRecordId())
+                    .sourceChunkId(source.getId())
+                    .sourceRecordId(source.getRecordId())
+                    .sourceContentVersion(source.getContentVersion())
                     .createdAt(now)
                     .updatedAt(now)
                     .build();
@@ -170,41 +176,7 @@ final class GlossaryExtraction {
             created.add(owner.toVO(entity, c.getEvidence() == null || c.getEvidence().isBlank()
                     ? null : c.getEvidence()));
         }
-        if (!created.isEmpty()) {
-            owner.invalidateCache(userId);
-        }
         return created;
-    }
-
-
-
-    /**
-     * update 候选：confirmed 词解释过时 → 打回 pending + 新解释建议（保留原词与别名）；
-     * fix-batch C7：不再把建议追加进 description（改存 lastSeenAt 供 F 展示合并/更新预填）——
-     * description 保持用户原文语义，候选卡片按 status=pending + 新解释覆盖展示
-     */
-    protected void applyUpdateCandidate(UUID userId, String term,
-                                     RecordProcessorProto.ExtractTermsReply.TermCandidate c,
-                                     Set<String> known, OffsetDateTime now) {
-        UserTerm existing = owner.termMapper.selectOne(new LambdaQueryWrapper<UserTerm>()
-                .eq(UserTerm::getUserId, userId)
-                .eq(UserTerm::getTerm, term));
-        if (existing == null || !"confirmed".equals(existing.getStatus())) {
-            return; // 只对 confirmed 打回；pending 词走 evidence 通道
-        }
-        existing.setStatus("pending");
-        if (c.getDescription() != null && !c.getDescription().isBlank()) {
-            existing.setDescription(c.getDescription()); // 新解释建议，确认时生效（覆盖，不追加——C7）
-        }
-        Chunk source = owner.ownedSourceChunk(userId, c.getSourceChunkId());
-        if (source != null) {
-            existing.setSourceChunkId(source.getId());
-            existing.setSourceRecordId(source.getRecordId());
-        }
-        existing.setUpdatedAt(now);
-        owner.termMapper.updateById(existing);
-        owner.invalidateCache(userId);
-        owner.log.info("漂移/update 候选打回 pending，词: {}, 用户: {}", term, userId);
     }
 
 
@@ -222,11 +194,6 @@ final class GlossaryExtraction {
         }
         existing.setContentHitCount((existing.getContentHitCount() == null ? 0 : existing.getContentHitCount()) + 1);
         existing.setLastSeenAt(now);
-        Chunk source = owner.ownedSourceChunk(userId, c.getSourceChunkId());
-        if (source != null) {
-            existing.setSourceChunkId(source.getId());
-            existing.setSourceRecordId(source.getRecordId());
-        }
         existing.setUpdatedAt(now);
         owner.termMapper.updateById(existing);
     }

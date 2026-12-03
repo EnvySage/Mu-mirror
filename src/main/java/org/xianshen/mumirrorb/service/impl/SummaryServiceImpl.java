@@ -11,7 +11,6 @@ import org.xianshen.mumirrorb.common.enums.RecordStatus;
 import org.xianshen.mumirrorb.common.enums.ResultCode;
 import org.xianshen.mumirrorb.common.exception.BusinessException;
 import org.xianshen.mumirrorb.grpc.AiGrpcClient;
-import org.xianshen.mumirrorb.grpc.gen.EmbeddingProto;
 import org.xianshen.mumirrorb.grpc.gen.MirrorChatProto;
 import org.xianshen.mumirrorb.mapper.ChunkMapper;
 import org.xianshen.mumirrorb.mapper.DailySummaryMapper;
@@ -42,7 +41,6 @@ import java.util.UUID;
  *   <li>gRPC 复用 MirrorChat.Chat（chatBlocking）生成日报文本（不新增 Proto/RPC）</li>
  *   <li>创建系统 Record（source='system'、status='done'、user_reviewed=true）——跳管道跳审核</li>
  *   <li>创建 Chunk（segment=日报文本，metadata={contentType:'daily_summary', summaryDate, ...}）</li>
- *   <li>立即 Embed → 向量入库（进 RAG 检索，对话可引用总结；失败不阻断，与 confirm 一致）</li>
  * </ol>
  *
  * <p>查询：GET /api/summaries?date=YYYY-MM-DD，按 source='system' + metadata.summaryDate。</p>
@@ -58,6 +56,7 @@ public class SummaryServiceImpl implements SummaryService {
     private static final int DEFAULT_LIST_LIMIT = 20;
     /** 单页上限，防止前端传超大值 */
     private static final int MAX_LIST_LIMIT = 50;
+    private static final int SHORT_RECAP_MAX_CHARS = 160;
     private static final DateTimeFormatter DAY = DateTimeFormatter.ISO_LOCAL_DATE;
     private static final String METADATA_CONTENT_TYPE = "daily_summary";
 
@@ -67,6 +66,7 @@ public class SummaryServiceImpl implements SummaryService {
     private final SettingsMapper settingsMapper;
     private final AiGrpcClient aiGrpcClient;
     private final ObjectMapper objectMapper;
+    private final SnapshotLineageService lineage;
 
     @Override
     @Transactional
@@ -86,13 +86,7 @@ public class SummaryServiceImpl implements SummaryService {
         }
         String summaryDate = date.format(DAY);
 
-        // 0. force（重生成）：先删除旧日报再重建；否则幂等——已有则跳过
-        if (force) {
-            deleteDailySummary(userId, summaryDate);
-        } else if (findBySummaryDate(userId, summaryDate) != null) {
-            log.info("用户 {} 的 {} 日报已存在，跳过", userId, summaryDate);
-            return null;
-        }
+        if (!force && findBySummaryDate(userId, summaryDate, true) != null) return null;
 
         // 0.1 未配置 LLM 跳过
         UserSettings settings = settingsMapper.selectOne(
@@ -105,26 +99,23 @@ public class SummaryServiceImpl implements SummaryService {
         OffsetDateTime dayStart = date.atStartOfDay(ZONE).toOffsetDateTime();
         OffsetDateTime dayEnd = date.plusDays(1).atStartOfDay(ZONE).toOffsetDateTime();
 
-        // 1. 当日无有效记录则跳过（无可总结内容）
-        long recordCount = statsMapper.countRecords(userId, dayStart, dayEnd);
-        if (recordCount == 0) {
-            log.info("用户 {} {} 无记录，跳过每日总结", userId, summaryDate);
+        List<Map<String, Object>> dayRecords = statsMapper.selectDayRecords(userId, dayStart, dayEnd);
+        if (dayRecords.isEmpty()) return null;
+        String onlySegment = dayRecords.size() == 1 ? dayRecords.get(0).get("content").toString().strip() : "";
+        boolean shortRecap = !onlySegment.isBlank()
+                && onlySegment.codePointCount(0, onlySegment.length()) <= SHORT_RECAP_MAX_CHARS;
+        String summaryText = shortRecap ? onlySegment
+                : aiGrpcClient.chatBlocking(userId, buildDailyPrompt(summaryDate, dayRecords));
+        if (summaryText == null || summaryText.isBlank() || (!shortRecap
+                && (summaryText.indexOf('？') >= 0 || summaryText.indexOf('?') >= 0))) {
+            log.warn("用户 {} 的生成日报为空或含追问，保留现有日报", userId);
             return null;
         }
 
-        // 2. 统计 + 当日原文 + 组装日报输入 → 复用 Chat 生成（不新增 Proto/RPC）
-        List<Map<String, Object>> typeStats = statsMapper.selectTypeStats(userId, dayStart, dayEnd);
-        List<Map<String, Object>> moodStats = statsMapper.selectMoodStats(userId, dayStart, dayEnd);
-        List<Map<String, Object>> hours = statsMapper.selectHourDistribution(userId, dayStart, dayEnd);
-        List<Map<String, Object>> openTodos = statsMapper.selectOpenTodos(userId, dayStart, dayEnd);
-        // 原文必须带上：只给统计量的话 LLM 无从总结，只会回"没查到具体记录内容"
-        List<Map<String, Object>> dayRecords = statsMapper.selectDayRecords(userId, dayStart, dayEnd);
-        String summaryText = aiGrpcClient.chatBlocking(userId, buildDailyPrompt(
-                summaryDate, recordCount, typeStats, moodStats, hours, openTodos, dayRecords));
-        if (summaryText == null || summaryText.isBlank()) {
-            log.warn("用户 {} 每日总结 LLM 返回空，跳过", userId);
-            return null;
-        }
+        lineage.lockUserLineage(userId);
+        if (!dayRecords.equals(statsMapper.selectDayRecords(userId, dayStart, dayEnd))) return null;
+        if (!force && findBySummaryDate(userId, summaryDate, true) != null) return null;
+        deleteDailySummary(userId, summaryDate);
 
         // 3. 系统 Record（6.7：跳管道跳审核，source='system' / status='done' / user_reviewed=true）
         Record record = Record.builder()
@@ -144,7 +135,9 @@ public class SummaryServiceImpl implements SummaryService {
         metadata.put("summary", summaryText.length() > 30 ? summaryText.substring(0, 30) : summaryText);
         metadata.put("contentType", METADATA_CONTENT_TYPE);
         metadata.put("summaryDate", summaryDate);
-        metadata.put("recordCount", (int) recordCount);
+        metadata.put("recordCount", dayRecords.stream().map(row -> row.get("recordId")).distinct().count());
+        metadata.put("sourceChunkVersions", dayRecords.stream().map(row ->
+                Map.of("chunkId", row.get("chunkId"), "version", row.get("version"))).toList());
         metadata.put("sourceRecordIds", dayRecords.stream()
                 .filter(row -> row.get("content") != null && !row.get("content").toString().isBlank())
                 .map(row -> row.get("recordId")).filter(java.util.Objects::nonNull).distinct().toList());
@@ -161,15 +154,6 @@ public class SummaryServiceImpl implements SummaryService {
                 .build();
         chunkMapper.insert(chunk);
 
-        // 5. 立即 Embed → 向量入库（失败不阻断：与 confirm 口径一致，向量化后续补录）
-        try {
-            EmbeddingProto.EmbedResponse embed = aiGrpcClient.embed(userId, summaryText);
-            chunk.setEmbedding(embed.getVectorList());
-            chunkMapper.updateById(chunk);
-        } catch (Exception e) {
-            log.warn("每日总结 Embed 失败（不阻断），用户: {}，原因: {}", userId, e.getMessage());
-        }
-
         log.info("每日总结已生成，用户: {}, 日期: {}, 记录ID: {}", userId, summaryDate, record.getId());
         return toVO(record, chunk, true);
     }
@@ -185,7 +169,7 @@ public class SummaryServiceImpl implements SummaryService {
     public List<DailySummaryVO> list(UUID userId, String date, Integer limit, String before) {
         if (date != null && !date.isBlank()) {
             // 单篇查询（含全文）：忽略分页参数
-            Chunk chunk = findBySummaryDate(userId, date.trim());
+            Chunk chunk = findBySummaryDate(userId, date.trim(), true);
             if (chunk == null) {
                 return List.of();
             }
@@ -200,12 +184,13 @@ public class SummaryServiceImpl implements SummaryService {
         int size = limit == null || limit <= 0 ? DEFAULT_LIST_LIMIT : Math.min(limit, MAX_LIST_LIMIT);
         LambdaQueryWrapper<Chunk> wrapper = new LambdaQueryWrapper<Chunk>()
                 .eq(Chunk::getUserId, userId)
-                .apply("metadata->>'contentType' = {0}", METADATA_CONTENT_TYPE);
+                .apply("metadata->>'contentType' = {0}", METADATA_CONTENT_TYPE)
+                .apply("daily_recap_is_current(metadata, user_id)");
         if (before != null && !before.isBlank()) {
             // 游标：summaryDate 为 'yyyy-MM-dd'，字符串比较即日期比较（严格早于 before）
             wrapper.apply("metadata->>'summaryDate' < {0}", before.trim());
         }
-        wrapper.orderByDesc(Chunk::getCreatedAt).last("LIMIT " + size);
+        wrapper.last("ORDER BY metadata->>'summaryDate' DESC, id DESC LIMIT " + size);
 
         List<Chunk> chunks = chunkMapper.selectList(wrapper);
         List<DailySummaryVO> result = new ArrayList<>();
@@ -231,7 +216,7 @@ public class SummaryServiceImpl implements SummaryService {
             OffsetDateTime dayEnd = date.plusDays(1).atStartOfDay(ZONE).toOffsetDateTime();
             // 有记录可总结 + 这天还没有日报 = 需要补生成
             if (statsMapper.countRecords(userId, dayStart, dayEnd) > 0
-                    && findBySummaryDate(userId, date.format(DAY)) == null) {
+                    && findBySummaryDate(userId, date.format(DAY), true) == null) {
                 missing.add(date.format(DAY));
             }
         }
@@ -247,7 +232,7 @@ public class SummaryServiceImpl implements SummaryService {
      * 保留审计痕迹）。返回是否删到东西。</p>
      */
     private boolean deleteDailySummary(UUID userId, String summaryDate) {
-        Chunk old = findBySummaryDate(userId, summaryDate);
+        Chunk old = findBySummaryDate(userId, summaryDate, false);
         if (old == null) {
             return false;
         }
@@ -266,79 +251,35 @@ public class SummaryServiceImpl implements SummaryService {
     /**
      * 按summaryDate查日报 Chunk（metadata.contentType='daily_summary' AND metadata.summaryDate=?）
      */
-    private Chunk findBySummaryDate(UUID userId, String summaryDate) {
-        List<Chunk> chunks = chunkMapper.selectList(
-                new LambdaQueryWrapper<Chunk>()
-                        .eq(Chunk::getUserId, userId)
-                        .apply("metadata->>'contentType' = {0}", METADATA_CONTENT_TYPE)
-                        .apply("metadata->>'summaryDate' = {0}", summaryDate)
-                        .last("LIMIT 1"));
+    private Chunk findBySummaryDate(UUID userId, String summaryDate, boolean readableOnly) {
+        var query = new LambdaQueryWrapper<Chunk>()
+                .eq(Chunk::getUserId, userId)
+                .apply("metadata->>'contentType' = {0}", METADATA_CONTENT_TYPE)
+                .apply("metadata->>'summaryDate' = {0}", summaryDate)
+                .orderByDesc(Chunk::getId)
+                .last("LIMIT 1");
+        query.apply(readableOnly, "daily_recap_is_current(metadata, user_id)");
+        List<Chunk> chunks = chunkMapper.selectList(query);
         return chunks.isEmpty() ? null : chunks.get(0);
     }
 
-    /**
-     * 日报输入组装（question=指令文本；history 空；chunks 空）
-     *
-     * <p>每日总结走 Chat RPC 的 question 通道携带完整日报指令（Python chat prompt
-     * 语义为"人生教练镜子"，对日报场景同样成立：基于事实陈述生成总结）。</p>
-     */
+
     /** 单条记录进 prompt 的字符上限（防长文把 prompt 撑爆） */
     private static final int DAY_RECORD_MAX_CHARS = 600;
 
-    private MirrorChatProto.ChatRequest buildDailyPrompt(String summaryDate, long recordCount,
-                                                         List<Map<String, Object>> typeStats,
-                                                         List<Map<String, Object>> moodStats,
-                                                         List<Map<String, Object>> hours,
-                                                         List<Map<String, Object>> openTodos,
-                                                         List<Map<String, Object>> dayRecords) {
-        StringBuilder sb = new StringBuilder();
-        sb.append("请基于以下用户 ").append(summaryDate).append(" 一天的记录，生成一份第一人称口吻的每日总结（200 字以内，")
-                .append("包含：做了什么、情绪基调、待办遗留、一句明天的小建议）。只陈述事实，不要主观评价。\n");
-        sb.append("以下是当天的统计概览：\n");
-        sb.append("记录数：").append(recordCount).append(" 条\n");
-        sb.append("类型分布：").append(joinStats(typeStats, "type", "count")).append("\n");
-        sb.append("情绪分布：").append(joinStats(moodStats, "mood", "count")).append("\n");
-        sb.append("活跃时段：").append(joinStats(hours, "bucket", "count")).append("\n\n");
-        sb.append("以下是当天记录的原文，请据此总结（不要声称没查到内容，内容就在下面）：\n");
-        if (dayRecords == null || dayRecords.isEmpty()) {
-            sb.append("（无原文）\n");
-        } else {
-            for (Map<String, Object> r : dayRecords) {
-                String text = String.valueOf(r.get("content") == null ? "" : r.get("content")).trim();
-                if (text.isEmpty()) {
-                    continue;
-                }
-                if (text.length() > DAY_RECORD_MAX_CHARS) {
-                    text = text.substring(0, DAY_RECORD_MAX_CHARS) + "…";
-                }
-                sb.append("- [").append(r.get("createdAt")).append("] ").append(text).append('\n');
-            }
+    private MirrorChatProto.ChatRequest buildDailyPrompt(String summaryDate, List<Map<String, Object>> dayRecords) {
+        StringBuilder prompt = new StringBuilder("根据以下已授权片段回看 ").append(summaryDate)
+                .append("，只讲一两个具体场景。材料很少时可以只保留一句原话。片段可能不覆盖全天。\n");
+        for (Map<String, Object> row : dayRecords) {
+            String text = row.get("content").toString().strip();
+            if (text.length() > DAY_RECORD_MAX_CHARS)
+                text = text.substring(0, text.offsetByCodePoints(0,
+                        Math.min(text.codePointCount(0, text.length()), DAY_RECORD_MAX_CHARS))) + "…";
+            prompt.append("- [").append(row.get("createdAt")).append("] ").append(text).append('\n');
         }
-        sb.append('\n');
-        if (!openTodos.isEmpty()) {
-            sb.append("未完成待办：\n");
-            for (Map<String, Object> t : openTodos) {
-                sb.append("- ").append(t.get("title")).append("：").append(t.get("summary")).append("\n");
-            }
-        }
-        return MirrorChatProto.ChatRequest.newBuilder().setQuestion(sb.toString()).build();
+        return MirrorChatProto.ChatRequest.newBuilder().setQuestion(prompt.toString()).setDailyDiaryRecap(true).build();
     }
 
-    private String joinStats(List<Map<String, Object>> rows, String key, String valueKey) {
-        if (rows == null || rows.isEmpty()) {
-            return "无";
-        }
-        StringBuilder sb = new StringBuilder();
-        for (Map<String, Object> row : rows) {
-            if (!sb.isEmpty()) {
-                sb.append("、");
-            }
-            sb.append(row.get(key)).append("=").append(row.get(valueKey));
-        }
-        return sb.toString();
-    }
-
-    @SuppressWarnings("unchecked")
     private DailySummaryVO toVO(Record record, Chunk chunk, boolean withContent) {
         Map<String, Object> metadata = chunk.getMetadata() == null
                 ? Map.of()

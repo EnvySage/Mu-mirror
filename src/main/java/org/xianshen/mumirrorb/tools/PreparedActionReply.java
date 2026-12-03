@@ -19,6 +19,9 @@ public record PreparedActionReply(String text, String outcome) {
             };
             return text == null ? failed() : new PreparedActionReply(text, "action_prepared");
         }
+        if ("prepare_discipline_completion".equals(tool) && payload.path("disciplineClarification").isTextual()) {
+            return new PreparedActionReply(payload.path("disciplineClarification").asText(), "clarification");
+        }
         if (payload.path("requiresTargetSelection").asBoolean(false)) {
             JsonNode todos = payload.path("todos");
             if (!todos.isArray() || todos.isEmpty()) {
@@ -48,6 +51,7 @@ public record PreparedActionReply(String text, String outcome) {
             case "prepare_record" -> "我把内容放进记录卡了，你看一眼；确认后我再保存。";
             case "prepare_todo" -> "待办操作卡已经备好，确认后才会改动。";
             case "prepare_memory_change" -> "我先把它放进记忆候选卡，你确认后它才会生效。";
+            case "prepare_discipline_completion" -> "自律操作卡已备好，确认后会更新当天的勾选状态。";
             case "prepare_growth_adjustment" -> "成长调整卡已经备好，确认后才会记分。";
             default -> "操作卡已经备好，确认后才会执行。";
         };

@@ -33,7 +33,7 @@ git pull --rebase
 git config core.hooksPath .githooks
 ```
 
-数据库需 PostgreSQL + `vector` 扩展。新库执行 `Mu-mirror-B/src/main/resources/db/schema.sql`；已有库按 `migration-v2` 至 `migration-v20` 顺序升级。
+数据库需 PostgreSQL 和 `vector`、`btree_gist` 扩展。新库执行 `Mu-mirror-B/src/main/resources/db/schema.sql`。已有库根据各机迁移记录按编号补齐至 V25，迁移和回退条件见 [REFERENCE](REFERENCE.md)。
 
 ### 3.2 Java 后端
 
@@ -111,13 +111,13 @@ git status
 
 数据库名和端口可以两台机器不同，但**表结构必须通过 Git 同步**。任何新表、列、索引、函数、触发器都按同一流程：
 
-1. 在 `src/main/resources/db/` 新增下一个编号的迁移（当前已到 `migration-v17-achievement-progression.sql`，下一条是 `migration-v18-*.sql`）。
+1. 在 `src/main/resources/db/` 新增下一个编号的迁移，当前基线到 `migration-v25-daily-discipline.sql`。
 2. 同一提交更新 `schema.sql`，让新库一次建到最新结构；不要只改迁移。
 3. 不改已发布的迁移文件；需要修正时新开一条迁移。
-4. 两台机器都执行同一条新迁移：
+4. 两台机器按本机迁移记录执行缺失脚本。确认现有库已到 V24 时，应用 V25 的命令如下。
 
 ```bash
-psql -X -v ON_ERROR_STOP=1 -1 -d mu_mirror -f src/main/resources/db/migration-v18-*.sql
+psql -X -v ON_ERROR_STOP=1 -1 -d mu_mirror -f src/main/resources/db/migration-v25-daily-discipline.sql
 ```
 
 5. 新机器/新库直接执行 `schema.sql`，不要逐份重放旧迁移。
@@ -143,6 +143,12 @@ pg_restore --clean --if-exists -d mu_mirror mirror.dump
 - 不要用 Git 存 `.dump`、`.sql` 数据文件或 `vault_blobs`。
 - 迁移脚本是结构真源；不要靠复制旧数据库来“对齐结构”。
 - 成就、`agent_runs`、`assistant_actions` 等表会随迁移创建；旧库必须按顺序升级。
+
+### 5.3 本地调试复用
+
+- **手动调试**复用现有 PostgreSQL 容器和日常数据库，保留已有账号和记录。容器停机后用 `docker start <容器名>` 恢复。
+- **自动化测试**复用固定的测试环境，按测试要求使用独立测试库或 schema。只操作独立测试库且支持指定连接的用例，可以与日常数据库共用 PostgreSQL 容器。
+- **临时容器**用于需要隔离实例的测试，例如验证旧版本升级或集群级权限。验证结束后回收本次创建的容器和专用卷。
 
 ## 6. 密钥与用户配置
 

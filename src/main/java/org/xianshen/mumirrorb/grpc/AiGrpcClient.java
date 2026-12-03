@@ -325,6 +325,7 @@ public class AiGrpcClient {
     private CommonProto.GrowthContext growthContext(UUID userId) {
         try {
             var service = applicationContext.getBean(org.xianshen.mumirrorb.service.GrowthService.class);
+            if (!service.axesConfigured(userId)) return CommonProto.GrowthContext.getDefaultInstance();
             var builder = CommonProto.GrowthContext.newBuilder();
             for (var axis : service.axes(userId)) builder.addAxes(CommonProto.GrowthAxis.newBuilder()
                     .setId(axis.getDimensionId()).setName(axis.getName()).setDescription(axis.getDescription())
@@ -336,11 +337,40 @@ public class AiGrpcClient {
         }
     }
 
+    public RecordProcessorProto.ClassifyResponse diaryCore(UUID userId, String raw, boolean single, String date) {
+        return diaryReview(userId, "core", baseDiaryReview(userId)
+                .setContent(raw).setSingle(single).setReferenceDate(date));
+    }
+
+    public RecordProcessorProto.ClassifyResponse diarySuggestions(UUID userId, List<String> segments) {
+        var growth = growthContext(userId);
+        var todos = todoHintTerms(userId);
+        if (growth.getAxesCount() == 0 && todos.isEmpty()) return null;
+        return diaryReview(userId, "suggestions", baseDiaryReview(userId)
+                .addAllPreparedSegments(segments).addAllOpenTodos(todos).setGrowthContext(growth));
+    }
+
+    private RecordProcessorProto.ClassifyRequest.Builder baseDiaryReview(UUID userId) {
+        return RecordProcessorProto.ClassifyRequest.newBuilder().setProcessingAuthorized(true)
+                .setLlmConfig(buildLlmConfig(userId));
+    }
+
+    private RecordProcessorProto.ClassifyResponse diaryReview(UUID userId, String phase,
+            RecordProcessorProto.ClassifyRequest.Builder request) {
+        var response = bindUsage(recordStub, userId, "record_analysis")
+                .withDeadlineAfter(180, TimeUnit.SECONDS).classify(request.setReviewPhase(phase).build());
+        if (!phase.equals(response.getReviewPhase()))
+            throw new IllegalStateException("AI 服务未返回对应的日记整理阶段");
+        return response;
+    }
+
     public long growthAxesVersion(UUID userId) {
         return applicationContext.getBean(org.xianshen.mumirrorb.service.GrowthService.class).axesVersion(userId);
     }
     public java.util.Set<String> growthAxisIds(UUID userId) {
-        return applicationContext.getBean(org.xianshen.mumirrorb.service.GrowthService.class).axes(userId).stream()
+        var growth = applicationContext.getBean(org.xianshen.mumirrorb.service.GrowthService.class);
+        if (!growth.axesConfigured(userId)) return java.util.Set.of();
+        return growth.axes(userId).stream()
                 .map(org.xianshen.mumirrorb.pojo.DO.GrowthAxis::getDimensionId).collect(java.util.stream.Collectors.toSet());
     }
 

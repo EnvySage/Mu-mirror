@@ -3,7 +3,6 @@ package org.xianshen.mumirrorb.agent;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import lombok.RequiredArgsConstructor;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import org.xianshen.mumirrorb.grpc.gen.AgentProto;
 import org.xianshen.mumirrorb.pojo.DO.AgentRun;
@@ -20,7 +19,6 @@ import java.util.Map;
 import java.util.Set;
 
 /** Validates Agent events, forwards streaming fields, and produces one normalized final value. */
-@RequiredArgsConstructor
 public class AgentEventAdapter {
 
     private final AgentRun run;
@@ -29,6 +27,25 @@ public class AgentEventAdapter {
     private final AuditService auditService;
     private final ToolOrchestrator toolOrchestrator;
     private final ObjectMapper objectMapper;
+    private final boolean diaryRecallDiagnosticsEnabled;
+
+    public AgentEventAdapter(AgentRun run, ChatInvocation invocation, SseEmitter emitter,
+                             AuditService auditService, ToolOrchestrator toolOrchestrator,
+                             ObjectMapper objectMapper, boolean diaryRecallDiagnosticsEnabled) {
+        this.run = run;
+        this.invocation = invocation;
+        this.emitter = emitter;
+        this.auditService = auditService;
+        this.toolOrchestrator = toolOrchestrator;
+        this.objectMapper = objectMapper;
+        this.diaryRecallDiagnosticsEnabled = diaryRecallDiagnosticsEnabled;
+    }
+
+    public AgentEventAdapter(AgentRun run, ChatInvocation invocation, SseEmitter emitter,
+                             AuditService auditService, ToolOrchestrator toolOrchestrator,
+                             ObjectMapper objectMapper) {
+        this(run, invocation, emitter, auditService, toolOrchestrator, objectMapper, false);
+    }
 
     private final StringBuilder answer = new StringBuilder();
     private final List<Map<String, Object>> sources = new ArrayList<>();
@@ -215,11 +232,17 @@ public class AgentEventAdapter {
             if (n <= 0 || !sourceNumbers.add(n) || source.getRecordId() <= 0) {
                 throw new AgentProtocolException("Agent source numbering or record id is invalid");
             }
-            sources.add(Map.of(
-                    "n", n,
-                    "record_id", source.getRecordId(),
-                    "quote", source.getQuote(),
-                    "date", source.getDate()));
+            var reference = new java.util.LinkedHashMap<String, Object>();
+            reference.put("n", n);
+            reference.put("record_id", source.getRecordId());
+            reference.put("quote", source.getQuote());
+            reference.put("date", source.getDate());
+            if (source.hasChunkId() && source.hasQuoteStartCp()
+                    && source.getChunkId() > 0 && source.getQuoteStartCp() >= 0) {
+                reference.put("chunk_id", source.getChunkId());
+                reference.put("quote_start_cp", source.getQuoteStartCp());
+            }
+            sources.add(reference);
         }
         for (AgentProto.AgentVaultRef reference : completed.getVaultRefsList()) {
             int n = reference.getN();
@@ -292,6 +315,9 @@ public class AgentEventAdapter {
         if (metrics.hasFirstDeltaMs()) values.put("first_delta_ms", metrics.getFirstDeltaMs());
         if (metrics.hasInputTokens()) values.put("input_tokens", metrics.getInputTokens());
         if (metrics.hasOutputTokens()) values.put("output_tokens", metrics.getOutputTokens());
+        if (diaryRecallDiagnosticsEnabled && metrics.hasDiaryRecall()) {
+            values.put("diary_recall", DiaryRecallTrace.fromProto(metrics.getDiaryRecall()));
+        }
         try {
             return objectMapper.writeValueAsString(values);
         } catch (Exception ignored) {

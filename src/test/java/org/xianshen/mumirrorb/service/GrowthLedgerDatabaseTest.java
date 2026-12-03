@@ -78,8 +78,65 @@ class GrowthLedgerDatabaseTest {
         jdbc.update("DELETE FROM users WHERE id=?", userId);
     }
 
+    private void enableDefaults() {
+        growth.updateAxes(userId, 0, new GrowthProperties().getDefaults());
+    }
+
+    @Test
+    void unconfiguredGrowthIsReadOnlyUntilExplicitlySavingAxes() {
+        var initial = growth.overview(userId);
+        assertFalse(initial.isAxesConfigured());
+        assertEquals(0, initial.getAxesVersion());
+        assertEquals(5, initial.getAxes().size());
+        assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM growth_axes WHERE user_id=?", Integer.class, userId));
+        var proposed = adjustment(UUID.randomUUID(), "knowledge", 4, "完成了练习");
+        assertEquals(409, assertThrows(BusinessException.class, () -> growth.adjustManual(userId, proposed)).getCode());
+        var record = createRecord();
+        assertEquals(409, assertThrows(BusinessException.class, () -> growth.applyConfirmedRecord(
+                userId, record.getId(), UUID.randomUUID(), List.of(proposed), 0)).getCode());
+        assertTrue(growth.entries(userId).isEmpty());
+
+        enableDefaults();
+        assertTrue(growth.axesConfigured(userId));
+        assertEquals(5, growth.axesVersion(userId));
+        assertEquals(5, jdbc.queryForObject("SELECT count(*) FROM growth_axis_history WHERE user_id=?", Integer.class, userId));
+        assertEquals(409, assertThrows(BusinessException.class,
+                () -> growth.updateAxes(userId, 0, new GrowthProperties().getDefaults())).getCode());
+        growth.adjustManual(userId, proposed);
+        assertEquals(4L, growth.overview(userId).getTotalPoints());
+    }
+
+    @Test
+    void simultaneousFirstSetupAppliesOneVersion() throws Exception {
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        var start = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.Callable<Boolean> choice = () -> {
+            start.await();
+            try {
+                enableDefaults();
+                return true;
+            } catch (BusinessException stale) {
+                assertEquals(409, stale.getCode());
+                return false;
+            }
+        };
+        try {
+            var first = pool.submit(choice);
+            var second = pool.submit(choice);
+            start.countDown();
+            assertNotEquals(first.get(15, java.util.concurrent.TimeUnit.SECONDS),
+                    second.get(15, java.util.concurrent.TimeUnit.SECONDS));
+            assertTrue(growth.axesConfigured(userId));
+            assertEquals(5, growth.axesVersion(userId));
+            assertEquals(5, jdbc.queryForObject("SELECT count(*) FROM growth_axes WHERE user_id=?", Integer.class, userId));
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
     @Test
     void manualRetryCorrectionIsIdempotentAndLocksAxisDefinitions() {
+        enableDefaults();
         var initial = growth.overview(userId);
         assertEquals(5, initial.getAxes().size());
         assertEquals(5, initial.getAxesVersion());
@@ -121,6 +178,7 @@ class GrowthLedgerDatabaseTest {
 
     @Test
     void invalidLaterRecordAxisRollsBackEarlierInsertAndReplayIsIdempotent() {
+        enableDefaults();
         var record = createRecord();
         long axesVersion = growth.axesVersion(userId);
         UUID actionId = UUID.randomUUID();
@@ -139,6 +197,7 @@ class GrowthLedgerDatabaseTest {
 
     @Test
     void confirmedRecordDeletionRemovesOnlyItsLinkedGrowthEntries() {
+        enableDefaults();
         var record = createRecord();
         growth.applyConfirmedRecord(userId, record.getId(), UUID.randomUUID(),
                 List.of(adjustment(UUID.randomUUID(), "knowledge", 5, "有来源的成长")), growth.axesVersion(userId));

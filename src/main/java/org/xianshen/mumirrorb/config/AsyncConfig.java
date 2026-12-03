@@ -65,6 +65,37 @@ public class AsyncConfig {
         return executor;
     }
 
+    @Bean("recordPreparationExecutor")
+    public ThreadPoolTaskExecutor recordPreparationExecutor() {
+        return diaryExecutor("record-body-", new ThreadPoolExecutor.CallerRunsPolicy());
+    }
+
+    @Bean("recordSuggestionsExecutor")
+    public ThreadPoolTaskExecutor recordSuggestionsExecutor() {
+        return diaryExecutor("record-advice-", new ThreadPoolExecutor.AbortPolicy());
+    }
+
+    private static ThreadPoolTaskExecutor diaryExecutor(String prefix, java.util.concurrent.RejectedExecutionHandler rejection) {
+        ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+        executor.setCorePoolSize(2);
+        executor.setMaxPoolSize(4);
+        executor.setQueueCapacity(16);
+        executor.setThreadNamePrefix(prefix);
+        executor.setRejectedExecutionHandler(rejection);
+        return executor;
+    }
+
+    @Bean("disciplineArchiveExecutor")
+    public ThreadPoolTaskExecutor disciplineArchiveExecutor() {
+        var executor = new ThreadPoolTaskExecutor();
+        executor.setCorePoolSize(1);
+        executor.setMaxPoolSize(1);
+        executor.setQueueCapacity(1);
+        executor.setThreadNamePrefix("discipline-archive-");
+        executor.setRejectedExecutionHandler(new ThreadPoolExecutor.DiscardPolicy());
+        return executor;
+    }
+
     @Bean("agentRunExecutor")
     public ThreadPoolTaskExecutor agentRunExecutor() {
         ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();

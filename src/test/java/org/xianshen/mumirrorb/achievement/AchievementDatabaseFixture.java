@@ -46,7 +46,8 @@ abstract class AchievementDatabaseFixture {
         properties.setProperty("currentSchema",schema+",public");
         ds.setConnectionProperties(properties);
         db=new JdbcTemplate(ds);
-        db.execute(resource("db/schema.sql").split("-- BEGIN GENERATED ACHIEVEMENTS V16",2)[0]);
+        db.execute(resource("db/schema.sql").split("-- BEGIN GENERATED ACHIEVEMENTS V16",2)[0]
+                .replace("mirror_ai", schema + "_ai"));
         legacyUser=UUID.randomUUID();
         db.update("INSERT INTO users(id,username,password_hash) VALUES(?,?,'test')",legacyUser,"legacy-"+legacyUser);
         db.update("INSERT INTO records(user_id,content,status) VALUES(?,'before-v16','record_only')",legacyUser);
@@ -70,7 +71,7 @@ abstract class AchievementDatabaseFixture {
         return new ClassPathResource(path).getContentAsString(StandardCharsets.UTF_8);
     }
     @AfterAll static void cleanup() {
-        if(admin!=null && schema!=null) admin.execute("DROP SCHEMA "+schema+" CASCADE");
+        if(admin!=null && schema!=null) admin.execute("DROP SCHEMA IF EXISTS "+schema+"_ai, "+schema+" CASCADE");
     }
     @BeforeEach void account() {
         user=UUID.randomUUID();

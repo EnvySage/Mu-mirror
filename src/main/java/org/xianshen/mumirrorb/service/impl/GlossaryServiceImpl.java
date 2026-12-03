@@ -43,7 +43,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * <p>核心哲学落地：</p>
  * <ul>
  *   <li>pending 只展示不注入，confirmed 才生效（#0.1）</li>
- *   <li>注入 = confirmed 按 query_hit_count 排序 top 30 截断 + 60s 进程内缓存（#4）</li>
+ *   <li>注入 = confirmed 按 query_hit_count 排序 top 30 截断并实时核对授权（#4）</li>
  *   <li>ExtractIntent query 侧匹配：term/alias 字符串包含，命中 query_hit_count++，
  *       只把命中的传 Python（省 prompt）；未命中传 top 高频词 grounding（调用方拼）</li>
  *   <li>抽取挂定时任务顺路，不新增用户等待路径（#0.5）</li>
@@ -61,17 +61,17 @@ public class GlossaryServiceImpl implements GlossaryService {
     private final GlossaryEntries glossaryEntries = new GlossaryEntries(this);
     private final GlossaryInjection glossaryInjection = new GlossaryInjection(this);
     private final GlossaryExtraction glossaryExtraction = new GlossaryExtraction(this);
-    private final GlossaryMaintenance glossaryMaintenance = new GlossaryMaintenance(this);
 
 
     @org.springframework.beans.factory.annotation.Autowired(required=false)
     protected org.xianshen.mumirrorb.achievement.AchievementActivity achievementActivity;
 
+    @org.springframework.beans.factory.annotation.Autowired
+    protected GlossaryRevisions glossaryRevisions;
+
     protected static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
     /** 注入上限（lexicon-design.md 参数表：prompt 膨胀防线） */
     static final int INJECTION_LIMIT = 30;
-    /** 缓存时长（参数表：60s，词条低频变） */
-    static final long CACHE_TTL_MS = 60_000L;
     /** 抽取语料窗口（参数表：14 天） */
     static final int EXTRACT_WINDOW_DAYS = 14;
     /** 去重窗（参数表：30 天；dismissed 复活窗同值） */
@@ -92,18 +92,6 @@ public class GlossaryServiceImpl implements GlossaryService {
     protected final RecordMapper recordMapper;
     protected final AiGrpcClient aiGrpcClient;
     protected final AgentRunMapper agentRunMapper;
-
-    /**
-     * confirmed 注入列表缓存：userId → (加载时间, 词条列表)
-     *
-     * <p>进程内 60s TTL；writeThrough 在 confirm/dismiss/update 后主动失效本用户缓存。</p>
-     */
-    protected final Map<UUID, CacheEntry> injectionCache = new ConcurrentHashMap<>();
-
-    protected record CacheEntry(long loadedAt, List<UserTermVO> terms) {
-    }
-
-
 
     @Override
     @Transactional(readOnly = true)
@@ -207,13 +195,6 @@ public class GlossaryServiceImpl implements GlossaryService {
     }
 
 
-    protected void applyUpdateCandidate(UUID userId, String term,
-                                     RecordProcessorProto.ExtractTermsReply.TermCandidate c,
-                                     Set<String> known, OffsetDateTime now) {
-        glossaryExtraction.applyUpdateCandidate(userId, term, c, known, now);
-    }
-
-
     protected void applyEvidence(UUID userId, String term,
                                RecordProcessorProto.ExtractTermsReply.TermCandidate c, OffsetDateTime now) {
         glossaryExtraction.applyEvidence(userId, term, c, now);
@@ -223,44 +204,8 @@ public class GlossaryServiceImpl implements GlossaryService {
 
     @Override
     public void monthlyMaintenance(UUID userId) {
-        glossaryMaintenance.monthlyMaintenance(userId);
+        // A quiet month or a matching substring does not change a confirmed meaning.
     }
-
-
-    protected void doMonthlyMaintenance(UUID userId) {
-        glossaryMaintenance.doMonthlyMaintenance(userId);
-    }
-
-    protected boolean isAliasOf(UserTerm term, String name) {
-        return glossaryMaintenance.isAliasOf(term, name);
-    }
-
-
-    protected boolean ensureMergeCandidate(UUID userId, UserTerm shortTerm, UserTerm longTerm, OffsetDateTime now) {
-        return glossaryMaintenance.ensureMergeCandidate(userId, shortTerm, longTerm, now);
-    }
-
-    /**
-     * 语料是否提及该词（term 或任一别名出现在 segment/content）
-     */
-    static boolean corpusMentions(List<Chunk> corpus, UserTerm term) {
-        for (Chunk chunk : corpus) {
-            String text = chunk.getSegment() == null ? "" : chunk.getSegment();
-            if (text.contains(term.getTerm())) {
-                return true;
-            }
-            if (term.getAliases() != null) {
-                for (String alias : term.getAliases()) {
-                    if (alias != null && !alias.isBlank() && text.contains(alias)) {
-                        return true;
-                    }
-                }
-            }
-        }
-        return false;
-    }
-
-
 
     protected boolean hasLlmConfig(UUID userId) {
         return glossaryExtraction.hasLlmConfig(userId);
@@ -321,6 +266,8 @@ public class GlossaryServiceImpl implements GlossaryService {
                 .aliases(e.getAliases())
                 .description(e.getDescription())
                 .status(e.getStatus())
+                .origin(e.getOrigin())
+                .version(e.getVersion())
                 .queryHitCount(e.getQueryHitCount())
                 .contentHitCount(e.getContentHitCount())
                 .lastConfirmedAt(e.getLastConfirmedAt())
@@ -396,7 +343,4 @@ public class GlossaryServiceImpl implements GlossaryService {
         return s == null ? "" : s;
     }
 
-    protected void invalidateCache(UUID userId) {
-        glossaryInjection.invalidateCache(userId);
-    }
 }

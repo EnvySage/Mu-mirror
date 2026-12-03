@@ -52,6 +52,13 @@ public class AgentWriteGrantService {
         return Optional.of(new CreateGrant(sign(claims), content, callId(run.getRunId()), hash, expiresAt));
     }
 
+    public Optional<String> authorizeDisciplineRead(ChatInvocation invocation) {
+        if (!isKeyConfigured()) return Optional.empty();
+        var expires = OffsetDateTime.now(ZoneOffset.UTC).plusNanos(agentProperties.getTotalBudgetMs() * 1_000_000L);
+        return Optional.of(sign(new VerifiedGrant(invocation.userId(), invocation.sessionId(), invocation.runId(),
+                AgentDisciplineCommand.COMMAND, AgentDisciplineCommand.SLOT, sha256(""), false, expires)));
+    }
+
     public VerifiedGrant verify(String token) {
         if (!isKeyConfigured() || token == null || token.isBlank()) throw AgentCommandException.unauthorized();
         try {
@@ -68,7 +75,10 @@ public class AgentWriteGrantService {
                     UUID.fromString(claims.userId()), UUID.fromString(claims.sessionId()), UUID.fromString(claims.runId()),
                     claims.command(), claims.slot(), claims.contentHash(), claims.requestAiProcessing(),
                     OffsetDateTime.ofInstant(java.time.Instant.ofEpochMilli(claims.expiresAtEpochMs()), ZoneOffset.UTC));
-            if (!"create_record".equals(verified.command()) || !SLOT.equals(verified.slot())
+            boolean createRecord = "create_record".equals(verified.command()) && SLOT.equals(verified.slot());
+            boolean disciplineRead = AgentDisciplineCommand.COMMAND.equals(verified.command())
+                    && AgentDisciplineCommand.SLOT.equals(verified.slot()) && sha256("").equals(verified.contentHash());
+            if ((!createRecord && !disciplineRead)
                     || verified.requestAiProcessing() || !verified.expiresAt().isAfter(OffsetDateTime.now(ZoneOffset.UTC))
                     || !verified.contentHash().matches("[0-9a-f]{64}")) {
                 throw AgentCommandException.unauthorized();
@@ -140,7 +150,7 @@ public class AgentWriteGrantService {
             Base64.Encoder encoder = Base64.getUrlEncoder().withoutPadding();
             return encoder.encodeToString(payload) + "." + encoder.encodeToString(mac(payload));
         } catch (Exception error) {
-            throw new IllegalStateException("Could not issue create command grant", error);
+            throw new IllegalStateException("Could not issue command grant", error);
         }
     }
 

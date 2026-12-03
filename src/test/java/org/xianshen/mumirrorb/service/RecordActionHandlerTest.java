@@ -272,6 +272,7 @@ class RecordActionHandlerTest {
         oldDraft.setGrowthSuggestions(java.util.List.of(java.util.Map.of("dimensionId", "knowledge", "points", 0, "reason", "")));
         var handler = new RecordActionHandler(drafts, records, mock(RecordMapper.class), mock(ChunkMapper.class), json, mock(SettingsService.class));
         var growth = mock(GrowthService.class);
+        when(growth.axesConfigured(userId)).thenReturn(true);
         when(growth.axesVersion(userId)).thenReturn(5L);
         org.springframework.test.util.ReflectionTestUtils.setField(handler, "growthService", growth);
         var service = new ActionProposalServiceImpl(proposals, java.util.List.of(handler));

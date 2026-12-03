@@ -18,6 +18,10 @@ public class RecordDraftDTO {
     private String preparationStatus;
     private String preparationError;
     private int axesVersion;
+    private String suggestionStatus;
+    private String suggestionError;
+    private Long suggestedAxesVersion;
+    private List<Object> suggestedGrowth = new ArrayList<>();
     private List<Object> growthSuggestions = new ArrayList<>();
     private List<java.util.Map<String, Object>> todoSuggestions = new ArrayList<>();
     private List<Segment> segments = new ArrayList<>();
@@ -36,6 +40,7 @@ public class RecordDraftDTO {
         private boolean memoryEnabled;
         private Boolean embeddingEnabled = true;
         private String embeddingReason;
+        private String polishedText;
 
         public Boolean getEmbeddingEnabled() { return !Boolean.FALSE.equals(embeddingEnabled); }
         private boolean todoEnabled;

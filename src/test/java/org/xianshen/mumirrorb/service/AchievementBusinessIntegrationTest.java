@@ -52,7 +52,8 @@ class AchievementBusinessIntegrationTest {
         properties.setProperty("currentSchema", schema + ",public");
         source.setConnectionProperties(properties);
         db = new JdbcTemplate(source);
-        db.execute(new ClassPathResource("db/schema.sql").getContentAsString(StandardCharsets.UTF_8));
+        db.execute(new ClassPathResource("db/schema.sql").getContentAsString(StandardCharsets.UTF_8)
+                .replace("mirror_ai", schema + "_ai"));
         var json = new ObjectMapper();
         var metrics = new AchievementMetrics(db, new TarotCatalog(json));
         achievements = new AchievementService(db, json, new AchievementCatalog(json, metrics), metrics);
@@ -61,7 +62,7 @@ class AchievementBusinessIntegrationTest {
     }
 
     @AfterAll static void cleanup() {
-        if (admin != null && schema != null) admin.execute("DROP SCHEMA " + schema + " CASCADE");
+        if (admin != null && schema != null) admin.execute("DROP SCHEMA IF EXISTS " + schema + "_ai, " + schema + " CASCADE");
     }
 
     @BeforeEach void account() {
@@ -178,7 +179,7 @@ class AchievementBusinessIntegrationTest {
         assertTrue(service.list(query, user).isEmpty());
     }
 
-    @Test void simultaneousFirstVisitsCreateOneCompleteSetOfGrowthAxes() throws Exception {
+    @Test void simultaneousFirstVisitsOnlyReadGrowthPreviews() throws Exception {
         var config = new com.baomidou.mybatisplus.core.MybatisConfiguration();
         config.setMapUnderscoreToCamelCase(true);
         config.addMapper(org.xianshen.mumirrorb.mapper.GrowthAxisMapper.class);
@@ -208,7 +209,7 @@ class AchievementBusinessIntegrationTest {
             var second = executor.submit(() -> tx.execute(status -> service.axes(user)));
             assertEquals(5, first.get(20, java.util.concurrent.TimeUnit.SECONDS).size());
             assertEquals(5, second.get(20, java.util.concurrent.TimeUnit.SECONDS).size());
-            assertEquals(5, db.queryForObject("SELECT count(*) FROM growth_axes WHERE user_id=?", Long.class, user));
+            assertEquals(0, db.queryForObject("SELECT count(*) FROM growth_axes WHERE user_id=?", Long.class, user));
         } finally { executor.shutdownNow(); }
     }
 }

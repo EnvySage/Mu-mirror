@@ -20,4 +20,5 @@ public interface ActionProposalService {
     void completeAsync(UUID actionId, int executionVersion, JsonNode result);
     /** Internal preparation callback; stale/cancelled generations are discarded. */
     void completePreparation(UUID userId, UUID actionId, int preparationVersion);
+    void completeRecordSuggestions(UUID userId, UUID actionId, int version);
 }

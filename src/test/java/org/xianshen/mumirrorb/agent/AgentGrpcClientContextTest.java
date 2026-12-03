@@ -34,7 +34,7 @@ class AgentGrpcClientContextTest {
         ChatInvocation invocation = new ChatInvocation(userId, sessionId, runId, UUID.randomUUID(),
                 100L, "相关问题", "graph_v2", context, List.of(17L, 21L));
 
-        var request = new AgentGrpcClient(new AgentProperties(), aiGrpcClient, mock(ToolRegistry.class))
+        var request = new AgentGrpcClient(new AgentProperties(), aiGrpcClient, mock(ToolRegistry.class), mock(AgentWriteGrantService.class))
                 .buildRequest(invocation);
 
         assertEquals(context, request.getAssistantContext());
@@ -54,7 +54,7 @@ class AgentGrpcClientContextTest {
         var invocation = new ChatInvocation(userId, sessionId, runId, UUID.randomUUID(), 17L,
                 "帮我写日记", "graph_v2");
 
-        var request = new AgentGrpcClient(new AgentProperties(), aiGrpcClient, toolRegistry)
+        var request = new AgentGrpcClient(new AgentProperties(), aiGrpcClient, toolRegistry, mock(AgentWriteGrantService.class))
                 .buildRequest(invocation);
 
         assertEquals(1, request.getPrepareToolsCount());

@@ -42,10 +42,13 @@ public class AssistantContextServiceImpl implements AssistantContextService {
         List<ChatMemory> available = memories.selectAuthorizedForContext(userId, now);
         if (available == null || available.isEmpty()) return new BuiltContext(builder.build(), List.of());
         Set<String> terms = terms(question);
+        boolean asksPreferences = !profile && question != null
+                && question.matches("(?s).*(记得|记住|记了).*(偏好|喜欢什么).*");
         List<ChatMemory> selected = available.stream()
                 .filter(m -> m != null && "ACTIVE".equals(m.getState()))
                 .filter(m -> m.getExpiresAt() == null || m.getExpiresAt().isAfter(now))
-                .filter(m -> profile || relevance(m.getContent(), terms) > 0)
+                .filter(m -> profile || (asksPreferences ? "preference".equals(m.getKind())
+                        : relevance(m.getContent(), terms) > 0))
                 .sorted(Comparator.<ChatMemory>comparingInt(m -> relevance(m.getContent(), terms)).reversed()
                         .thenComparing(ChatMemory::getSourceDate, Comparator.nullsLast(Comparator.reverseOrder()))
                         .thenComparing(ChatMemory::getCreatedAt, Comparator.nullsLast(Comparator.reverseOrder())))

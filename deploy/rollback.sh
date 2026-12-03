@@ -28,15 +28,20 @@ if [[ "$ARG" == "list" ]]; then
 fi
 
 CURRENT="$(dirname "$RELEASES")/current"
+CUR="$(readlink -f "$CURRENT" 2>/dev/null || true)"
 
 # 目标版本：显式指定优先，否则取"当前版本的上一版"
 if [[ -n "$ARG" ]]; then
   DEST="$RELEASES/$ARG"
   [[ -d "$DEST" ]] || { echo "版本不存在：$DEST" >&2; exit 1; }
 else
-  CUR="$(readlink -f "$CURRENT" 2>/dev/null || true)"
   DEST="$(ls -1dt "$RELEASES"/*/ 2>/dev/null | sed 's:/$::' | grep -v "^$CUR$" | head -n1 || true)"
   [[ -n "$DEST" ]] || { echo "找不到可回滚的历史版本" >&2; exit 1; }
+fi
+
+if [[ "$TARGET" == "backend" && -n "$CUR" && -f "$CUR/.diary-memory-v23" && ! -f "$DEST/.diary-memory-v23" ]]; then
+  echo "目标版本不兼容 V23 日记记忆迁移，不能启动该版本" >&2
+  exit 1
 fi
 
 echo "回滚 $TARGET：$(basename "$(readlink -f "$CURRENT" 2>/dev/null || echo '（无）')") → $(basename "$DEST")"

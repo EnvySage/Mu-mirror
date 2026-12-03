@@ -68,7 +68,7 @@ class RecordSelectiveIndexingConfirmationDatabaseTest {
             var response=org.xianshen.mumirrorb.grpc.gen.RecordProcessorProto.ClassifyResponse.newBuilder();
             for(int i=0;i<3;i++) response.addItems(org.xianshen.mumirrorb.grpc.gen.RecordProcessorProto.ClassifyItem.newBuilder()
                     .setContent("part"+i).setTitle("part"+i).setEmbeddingEnabled(indexed>0).setEmbeddingReason("fixture"));
-            when(ai.classify(eq(s.user),anyString(),eq(true),anyString())).thenReturn(response.build());
+            when(ai.diaryCore(eq(s.user),anyString(),eq(false),anyString())).thenReturn(response.build());
             var settings=mock(SettingsService.class);
             var properties=new org.xianshen.mumirrorb.config.RecordMemoryProperties(); properties.setSelectiveIndexEnabled(true);
             var drafts=new RecordDraftServiceImpl(ai,settings);
@@ -80,9 +80,14 @@ class RecordSelectiveIndexingConfirmationDatabaseTest {
                     json.createObjectNode().put("rawContent","part0\npart1\npart2").put("mode","AI_ASSISTED"),"selective-card",null,null));
             actions.completePreparation(s.user,card.getId(),card.getVersion());
             card=actions.get(s.user,card.getId());
+            assertEquals("PENDING",card.getPayload().at("/recordDraft/suggestionStatus").asText());
             var edited=(com.fasterxml.jackson.databind.node.ObjectNode)card.getPayload().deepCopy();
+            int bodyVersion=card.getVersion();
             ((com.fasterxml.jackson.databind.node.ObjectNode)edited.path("recordDraft").path("segments").get(2)).put("memoryEnabled",false);
             card=actions.edit(s.user,card.getId(),new org.xianshen.mumirrorb.pojo.DTO.ActionEditDTO(card.getVersion(),edited));
+            actions.completeRecordSuggestions(s.user,card.getId(),bodyVersion);
+            assertEquals(card.getPayload(),actions.get(s.user,card.getId()).getPayload());
+            verify(ai,never()).diarySuggestions(eq(s.user),anyList());
             var unchanged=card.getPayload().deepCopy();
             properties.setSelectiveIndexEnabled(false);
             var pending=card;
@@ -97,7 +102,7 @@ class RecordSelectiveIndexingConfirmationDatabaseTest {
             assertEquals("READY",confirmed.getResult().path("memoryState").asText());
             assertEquals(List.of("2"),s.f.rows("SELECT count(*)::text FROM "+s.f.ai+".record_chunks"));
             assertEquals(List.of(indexed==0?"0":"2"),s.f.rows("SELECT count(*)::text FROM chunk_embedding_jobs"));
-            verify(ai,times(1)).classify(eq(s.user),anyString(),eq(true),anyString());
+            verify(ai,times(1)).diaryCore(eq(s.user),anyString(),eq(false),anyString());
         }
     }
 
@@ -246,6 +251,7 @@ class RecordSelectiveIndexingConfirmationDatabaseTest {
             ReflectionTestUtils.setField(records,"growthEntries",session.getMapper(GrowthEntryMapper.class));
             chunks=new ChunkServiceImpl(cm,rm,lineage,mock(AiGrpcClient.class),jobs);
             f.seedUsers();
+            growth.updateAxes(user, 0, new GrowthProperties().getDefaults());
             rm.insert(Record.builder().id(100L).userId(user).content("original").source("user")
                     .status(RecordStatus.REVIEWING).aiProcessingAuthorized(true).userReviewed(false)
                     .memoryState(RecordMemoryState.NONE).indexPolicyVersion(policy).processingVersion(1)

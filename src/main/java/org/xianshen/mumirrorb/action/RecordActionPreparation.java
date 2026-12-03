@@ -77,13 +77,29 @@ final class RecordActionPreparation {
         ensureOriginalPolicy(payload);
         ObjectNode sourcePayload = (ObjectNode) payload.deepCopy();
         sourcePayload.remove("recordDraft");
-        JsonNode completed = owner.validateAndPreview(userId, kind, sourcePayload);
+        JsonNode completed = validateAndPreview(userId, kind, sourcePayload, true);
         ensureOriginalPolicy(payload);
         return completed;
     }
 
 
 
+
+    public JsonNode suggestionsPreview(UUID userId, String kind, JsonNode payload) {
+        var updated = (ObjectNode) payload.deepCopy();
+        var draft = owner.json.convertValue(updated.path("recordDraft"), RecordDraftDTO.class);
+        try {
+            owner.drafts.addSuggestions(userId, draft);
+        } catch (RuntimeException error) {
+            draft.setSuggestionStatus("FAILED");
+            draft.setSuggestionError("成长和待办建议暂未生成，仍可保存正文。");
+            draft.setSuggestedGrowth(List.of());
+            draft.setSuggestedAxesVersion(null);
+            draft.setTodoSuggestions(List.of());
+        }
+        updated.set("recordDraft", owner.json.valueToTree(draft));
+        return validateAndPreview(userId, kind, updated);
+    }
 
     public JsonNode failedPreparationPreview(UUID userId, String kind, JsonNode payload, Exception error) {
         ensureOriginalPolicy(payload);
@@ -120,6 +136,10 @@ final class RecordActionPreparation {
 
 
     public JsonNode validateAndPreview(UUID userId, String kind, JsonNode payload) {
+        return validateAndPreview(userId, kind, payload, false);
+    }
+
+    private JsonNode validateAndPreview(UUID userId, String kind, JsonNode payload, boolean core) {
         if ("record.delete".equals(kind)) return owner.deletePreview(userId, payload);
         owner.validatePayload(kind, payload);
         Record source = "record.organize".equals(kind) ? owner.ownedSource(userId, owner.sourceId(payload)) : null;
@@ -128,7 +148,8 @@ final class RecordActionPreparation {
         if (payload.has("recordDraft")) owner.validateDraftShape(payload.get("recordDraft"));
         RecordDraftDTO draft = payload.has("recordDraft")
                 ? owner.json.convertValue(payload.get("recordDraft"), RecordDraftDTO.class)
-                : owner.drafts.prepare(userId, owner.draftInput(payload, source));
+                : core ? owner.drafts.prepareCore(userId, owner.draftInput(payload, source))
+                       : owner.drafts.prepare(userId, owner.draftInput(payload, source));
         if (!Objects.equals(draft.getIndexPolicyVersion(), owner.recordMemoryProperties.indexPolicyVersion()))
             throw new BusinessException(409, "索引策略已变化，请保留原稿并重新准备候选");
         if (payload.has("recordDraft") && "AI_ASSISTED".equals(draft.getMode())) {

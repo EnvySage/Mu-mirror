@@ -34,6 +34,9 @@ public class ChatServiceImpl implements ChatService {
     @Autowired(required = false)
     private ActionProposalService actionProposalService;
 
+    @Autowired
+    private org.xianshen.mumirrorb.agent.DiarySourceVisibility diarySourceVisibility;
+
     @Override
     public List<ChatSessionVO> listSessions(UUID userId) {
         List<ChatSession> sessions = sessionMapper.selectList(
@@ -54,16 +57,20 @@ public class ChatServiceImpl implements ChatService {
     public ChatSessionVO getSession(UUID sessionId, UUID userId) {
         ChatSession session = requireOwnedSession(sessionId, userId);
         List<ChatSessionVO.MessageVO> messages = historyMapper.selectBySession(sessionId, userId)
-                .stream().map(h -> ChatSessionVO.MessageVO.builder()
+                .stream().map(h -> {
+                    boolean readable = diarySourceVisibility == null || diarySourceVisibility.canReplay(userId, h.getSources());
+                    return ChatSessionVO.MessageVO.builder()
                         .id(h.getId())
+                        .runId("assistant".equals(h.getRole()) ? h.getRunId() : null)
                         .role(h.getRole())
-                        .content(h.getContent())
-                        .sources(h.getSources())
+                        .content(readable ? h.getContent() : org.xianshen.mumirrorb.agent.DiarySourceVisibility.UNAVAILABLE)
+                        .sources(readable ? h.getSources() : List.of())
                         .toolsUsed(h.getToolsUsed())
-                        .vaultRefs(h.getVaultRefs())
+                        .vaultRefs(readable ? h.getVaultRefs() : List.of())
                         .createdRecords(h.getCreatedRecords())
                         .createdAt(h.getCreatedAt())
-                        .build()).toList();
+                        .build();
+                }).toList();
         return ChatSessionVO.builder()
                 .id(session.getId())
                 .title(session.getTitle())

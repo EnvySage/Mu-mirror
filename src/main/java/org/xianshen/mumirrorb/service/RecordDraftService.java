@@ -6,4 +6,6 @@ import java.util.UUID;
 /** Prepares editable record proposals without creating records or changing authorization. */
 public interface RecordDraftService {
     RecordDraftDTO prepare(UUID userId, RecordDraftDTO input);
+    RecordDraftDTO prepareCore(UUID userId, RecordDraftDTO input);
+    void addSuggestions(UUID userId, RecordDraftDTO draft);
 }

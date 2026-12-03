@@ -5,6 +5,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.xianshen.mumirrorb.mapper.SettingsMapper;
+import org.xianshen.mumirrorb.discipline.DisciplineArchive;
 import org.xianshen.mumirrorb.pojo.DO.UserSettings;
 import org.xianshen.mumirrorb.service.GlossaryService;
 import org.xianshen.mumirrorb.service.SummaryService;
@@ -31,6 +32,7 @@ public class DailySummaryScheduler {
     private final SettingsMapper settingsMapper;
     private final SummaryService summaryService;
     private final GlossaryService glossaryService;
+    private final DisciplineArchive disciplineArchive;
 
     /**
      * 回溯补跑窗口：近 N 天内"有记录但缺日报"的日期都会被补生成。
@@ -42,6 +44,7 @@ public class DailySummaryScheduler {
 
     @Scheduled(cron = "0 0 1 * * ?", zone = "Asia/Shanghai")
     public void generateDailySummaries() {
+        disciplineArchive.backfill();
         log.info("============ 每日总结定时任务开始 ============");
         List<UserSettings> all = settingsMapper.selectList(null);
         int generated = 0;

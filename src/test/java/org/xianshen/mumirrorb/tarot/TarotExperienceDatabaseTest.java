@@ -160,6 +160,8 @@ class TarotExperienceDatabaseTest {
         assertTrue(explicit.hasDivination());
         assertEquals("reversed",explicit.getDivination().getCards(0).getOrientation());
         assertEquals(catalog.byId(service.daily(user).draw().cardId()).reversedMeaning(),explicit.getDivination().getCards(0).getInterpretation());
+        var mentioned=chat.attach(user,session,UUID.randomUUID(),"我看占卜的运气也不怎么样，真倒霉",base,false);
+        assertEquals(explicit.getDivination(),mentioned.getDivination());
         assertFalse(chat.attach(user,session,UUID.randomUUID(),"今天抽到什么牌",base,true).hasDivination());
         chat.attach(user,session,UUID.randomUUID(),"不要提塔罗",base,false);
         db.update("UPDATE tarot_chat_state SET last_offered_date=NULL WHERE session_id=?",session);

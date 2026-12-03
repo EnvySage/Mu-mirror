@@ -122,6 +122,20 @@ class DailyChatSessionDatabaseTest {
         assertEquals(today, resolved.getDayKey());
     }
 
+    @Test void historyFollowsMessageSequenceEvenWhenTimestampsDisagree() {
+        ChatSession session = resolver.getOrCreate(userId, LocalDate.of(2026, 10, 19), "order");
+        List<Long> ids = new java.util.ArrayList<>();
+        for (int index = 0; index < 4; index++) {
+            String role = index % 2 == 0 ? "user" : "assistant";
+            String timestamp = index == 1 ? "2026-10-19 12:01:00+08" : "2026-10-19 12:00:00+08";
+            ids.add(jdbc.queryForObject("""
+                    INSERT INTO conversation_history(session_id,user_id,role,content,created_at)
+                    VALUES (?,?,?,?,?::timestamptz) RETURNING id
+                    """, Long.class, session.getId(), userId, role, "message " + index, timestamp));
+        }
+        assertEquals(ids, history.selectBySession(session.getId(), userId).stream().map(row -> row.getId()).toList());
+    }
+
     @Test void concurrentMemoryCandidatePreparationSerializesAtThreeAndRetriesIdempotently() throws Exception {
         LocalDate day = LocalDate.of(2026, 10, 19);
         ChatSession session = resolver.getOrCreate(userId, day, "memory candidates");

@@ -36,11 +36,7 @@ final class AgentRunControl {
     }
 
     public RunStatusVO getRun(UUID runId, UUID userId) {
-        AgentRun run = owner.runMapper.findByRunId(runId);
-        if (run == null || !userId.equals(run.getUserId())) throw new RunNotFoundException();
-        if (run.getUserMessageId() == null || owner.sessionMapper.selectById(run.getSessionId()) == null) {
-            throw new RunGoneException("该请求对应的会话已删除");
-        }
+        AgentRun run = requireOwnedRun(owner.runMapper, owner.sessionMapper, runId, userId);
         ConversationHistory assistant = run.getAssistantMessageId() == null
                 ? null : owner.historyMapper.selectById(run.getAssistantMessageId());
         java.util.Optional<AgentCommandResponse> receipt = owner.commandService.findReceiptForRun(userId, runId);
@@ -56,6 +52,7 @@ final class AgentRunControl {
                     .status("completed").outcome("action_success").stopReason("write_completed")
                     .assistant(receiptMessage).build();
         }
+        owner.applyDiaryVisibility(userId, assistant);
         ChatSessionVO.MessageVO message = assistant == null ? null : ChatSessionVO.MessageVO.builder()
                 .id(assistant.getId()).role(assistant.getRole()).content(assistant.getContent())
                 .sources(assistant.getSources()).toolsUsed(assistant.getToolsUsed())
@@ -64,6 +61,17 @@ final class AgentRunControl {
         return RunStatusVO.builder().runId(run.getRunId()).sessionId(run.getSessionId())
                 .status(run.getStatus()).outcome(run.getOutcome()).stopReason(run.getStopReason())
                 .errorCode(run.getErrorCode()).assistant(message).build();
+    }
+
+    static AgentRun requireOwnedRun(org.xianshen.mumirrorb.mapper.AgentRunMapper runs,
+                                   org.xianshen.mumirrorb.mapper.ChatSessionMapper sessions,
+                                   UUID runId, UUID userId) {
+        AgentRun run = runs.findByRunId(runId);
+        if (run == null || !userId.equals(run.getUserId())) throw new RunNotFoundException();
+        if (run.getUserMessageId() == null || sessions.selectById(run.getSessionId()) == null) {
+            throw new RunGoneException("该请求对应的会话已删除");
+        }
+        return run;
     }
 
     protected void onLeaseLost(UUID runId) {

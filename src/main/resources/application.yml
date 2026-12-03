@@ -74,6 +74,7 @@ agent:
   max-plan-rounds: 4
   lease-seconds: 30
   heartbeat-seconds: 10
+  diary-recall-diagnostics-enabled: ${MIRROR_DIARY_RECALL_DIAGNOSTICS_ENABLED:false}
 
 # MyBatis-Plus 配置
 mybatis-plus:

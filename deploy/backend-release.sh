@@ -5,7 +5,7 @@
 #   2. 备份数据库 + 重放幂等迁移（数据库是唯一不能回滚的东西，必须先 dump）
 #   3. current 软链原子切换（切换瞬间不会出现半截文件）
 #   4. 重启 + 探活 /api/auth/status（白名单接口，无需引 actuator）
-#   5. 探活失败 → 自动切回上一版并重启
+#   5. 探活失败 → 自动回到兼容的上一版
 #   6. 只保留最近 N 个 release / N 份备份
 #
 # 用法：bash deploy/backend-release.sh
@@ -31,6 +31,10 @@ RECORD_SELECTIVE_INDEX_MIGRATION="${RECORD_SELECTIVE_INDEX_MIGRATION:-src/main/r
 LEDGER_MIGRATION="src/main/resources/db/migration-v19-ledger.sql"
 LEDGER_PLANNING_MIGRATION="src/main/resources/db/migration-v20-ledger-planning.sql"
 AI_USAGE_MIGRATION="src/main/resources/db/migration-v21-ai-usage.sql"
+PERSONAL_STATEMENTS_MIGRATION="src/main/resources/db/migration-v22-personal-statements.sql"
+DIARY_REPORT_LINEAGE_MIGRATION="src/main/resources/db/migration-v23-diary-report-lineage.sql"
+GROWTH_AXES_SETUP_MIGRATION="src/main/resources/db/migration-v24-growth-axes-setup.sql"
+DAILY_DISCIPLINE_MIGRATION="src/main/resources/db/migration-v25-daily-discipline.sql"
 ENV_FILE="$MIRROR_HOME/shared/backend.env"
 
 log() { printf '\n\033[1;34m[%s]\033[0m %s\n' "$(date '+%F %T')" "$*"; }
@@ -39,6 +43,9 @@ die() { printf '\n\033[1;31m✗ %s\033[0m\n' "$*" >&2; exit 1; }
 # ---------- 0. 前置检查 ----------
 [[ -f "$LEDGER_MIGRATION" && -f "$LEDGER_PLANNING_MIGRATION" ]] || die "缺少记账 v19/v20 迁移"
 [[ -f "$TAROT_MIGRATION" && -f "$AI_USAGE_MIGRATION" ]] || die "缺少塔罗 v14 或 AI 用量 v21 迁移"
+[[ -f "$GROWTH_AXES_SETUP_MIGRATION" ]] || die "缺少五维设置 v24 迁移"
+[[ -f "$DAILY_DISCIPLINE_MIGRATION" ]] || die "缺少今日自律 v25 迁移"
+[[ -f "$PERSONAL_STATEMENTS_MIGRATION" && -f "$DIARY_REPORT_LINEAGE_MIGRATION" ]] || die "缺少日记记忆 v22/v23 迁移"
 [[ -f "$ENV_FILE" ]] || die "缺 $ENV_FILE —— 先跑 deploy/init-server.sh 并填密钥"
 JAR="$(ls -1 target/*.jar 2>/dev/null | grep -v '\.original$' | head -n1 || true)"
 [[ -n "$JAR" ]] || die "target/ 下没有可执行 jar，先执行 ./mvnw -B package"
@@ -153,7 +160,8 @@ if [[ -f "$MIGRATION" || -f "$RECORD_CATEGORY_MIGRATION" || -f "$RECORD_SELECTIV
           IN (r.columns, CASE WHEN r.name='mirror_ai.record_chunks'
             THEN r.columns||ARRAY['embedding_enabled','embedding_status','index_policy_version'] ELSE r.columns END))
     ) AND (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-      WHERE n.nspname='mirror_ai' AND c.relkind='v' AND c.relname<>'ledger_cashflows')=8;
+      WHERE n.nspname='mirror_ai' AND c.relkind='v'
+        AND c.relname NOT IN ('ledger_cashflows','glossary_term_history','chat_memory_history'))=8;
   ")" || die "v17 基线检查失败 —— 已中止发布"
   [[ "$BASELINE_READY" == "t" ]] || die "数据库缺少本次发布要求的 v17 结构；核对 docs/REFERENCE.md 的历史迁移与发布前提，再发布"
 
@@ -182,6 +190,17 @@ if [[ -f "$MIGRATION" || -f "$RECORD_CATEGORY_MIGRATION" || -f "$RECORD_SELECTIV
       || die "迁移失败：$migration"
     log "迁移已同步：$migration"
   done
+  if [[ -n "$PREV" && ! -f "$PREV/.diary-memory-v23" ]]; then
+    sudo systemctl stop "$SERVICE" || die "旧版词典写入未停止，不能应用记忆迁移"
+  fi
+  psql "$PG_URI" -U "$DB_USER_V" --single-transaction -v ON_ERROR_STOP=1 -q \
+    -f "$PERSONAL_STATEMENTS_MIGRATION" -f "$DIARY_REPORT_LINEAGE_MIGRATION" >/dev/null \
+    || die "日记记忆迁移失败，保留备份并检查数据库迁移状态"
+  psql "$PG_URI" -U "$DB_USER_V" --single-transaction -v ON_ERROR_STOP=1 -q -f "$GROWTH_AXES_SETUP_MIGRATION" >/dev/null \
+    || die "五维设置 v24 迁移失败"
+  psql "$PG_URI" -U "$DB_USER_V" --single-transaction -v ON_ERROR_STOP=1 -q -f "$DAILY_DISCIPLINE_MIGRATION" >/dev/null \
+    || die "今日自律 v25 迁移失败"
+  touch "$RELEASE_DIR/.diary-memory-v23"
 else
   log "跳过迁移（未找到 $MIGRATION）"
 fi
@@ -202,12 +221,13 @@ done
 # ---------- 5. 失败自动回滚 ----------
 if [[ "$healthy" != "1" ]]; then
   printf '\n\033[1;31m✗ 探活失败（%s 无响应）\033[0m\n' "$HEALTH_URL" >&2
-  if [[ -n "$PREV" && -d "$PREV" ]]; then
+  if [[ -n "$PREV" && -f "$PREV/.diary-memory-v23" ]]; then
     ln -sfn "$PREV" "$CURRENT"
     sudo systemctl restart "$SERVICE"
     log "已自动回滚到 $(basename "$PREV")"
   else
-    echo "没有上一版可回滚（这是首次发布），请手动排查" >&2
+    sudo systemctl stop "$SERVICE"
+    echo "没有兼容日记记忆迁移的上一版，服务已停止，请检查新产物和迁移状态" >&2
   fi
   echo "查看日志：tail -100 $MIRROR_HOME/shared/logs/backend.err.log" >&2
   exit 1

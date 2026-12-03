@@ -4,6 +4,12 @@
 > **规则**：任何一方改动 proto / LlmConfig / 枚举语义，必须在此追加一行登记。对方开工前必读本文件。
 > 历史踩坑：proto 不同步会导致字段错位（api_key/base_url/model 串位）。Java 改 proto 后 Python 必须重跑 `generate_proto.py`。
 
+## 2026-12-02 今日自律
+
+| 契约 | 字段 | 兼容与使用方 |
+| --- | --- | --- |
+| `AgentRunRequest` | `discipline_read_grant = 20` | Java 随当前 Graph run 发送短期单日自律命令授权。Python 用于具名 Java 读取命令。旧字段号沿用。 |
+
 ## 当前契约基线（设计文档 7.1）
 | Proto | 服务 | RPC | 状态 |
 |-------|------|-----|------|
@@ -63,3 +69,12 @@ Java 校验版本、对应 invocation、规范 UUID、重复 attempt、字段类
 配套 REST `/ai-usage/tasks` 接受与 summary 相同的显式 `period=today/month/all`，使用 Asia/Shanghai 自然日/月筛选；成对 from/to 覆盖 period。列表未传 period 时缺省 all，供最近任务轮询；summary 继续缺省 today。游标后续页须携带原筛选参数，返回字段形状不变。
 
 回执 model/provider 是有界安全文本，允许 `[体验]deepseek-v4.1-flash` 和未知 `[体验]custom/model?mode=fast` 等真实名称；不把名称中的方括号或查询样式文本当作凭证或任意元数据。Java 测试夹具 `src/test/resources/usage/ai-usage-name-contract.json` 与 AI `tests/fixtures/ai-usage-name-contract.json` 同步，两个已知 attempt 累计 100 Token。汇总优先 total_tokens；缺失时只用已知 input/output 计算下界，原始 total 仍为 null，不加入 cache/reasoning 细项。任务完成只表示用量分组已收口，业务写入是否成功仍由原业务接口判定。
+
+## 日记回忆诊断与出处
+
+`AgentMetrics.diary_recall = 8` 是可选诊断，只传类型、日期范围、候选 ID、读过的片段 ID 和覆盖状态。普通 run 恢复接口保持原结构。
+`Source.chunk_id = 5` 与 `Source.quote_start_cp = 6` 成对出现。偏移从零开始，按 Unicode 码点计数。旧来源没有位置，回放时核对引用是否仍是现有授权片段的前缀。
+`ClassifyItem.polished_text = 13` 是可选的整理建议。Java 验证原片段与建议内容一致后才在草稿显示，由用户决定是否采用。
+`ChatRequest.daily_diary_recap = 8` 由 Java 日报生成入口设置，为 true 时 AI 只接收当次日记材料和日报提示。缺省为 false，沿用普通 Chat 行为。
+
+日记审核使用 ClassifyRequest 的 review_phase（10）和 prepared_segments（11）。请求 core 只返回草稿，suggestions 传服务端准备好的片段供生成建议。ClassifyResponse 的 review_phase（5）与请求对应。缺省阶段仍为兼容分类。

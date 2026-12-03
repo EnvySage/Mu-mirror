@@ -154,7 +154,7 @@ final class AgentRunRequests {
 
     protected void runGraph(AgentRun run, ChatInvocation invocation, SseEmitter emitter) {
         AgentEventAdapter adapter = new AgentEventAdapter(run, invocation, emitter, owner.auditService,
-                owner.toolOrchestrator, owner.objectMapper);
+                owner.toolOrchestrator, owner.objectMapper, owner.agentProperties.isDiaryRecallDiagnosticsEnabled());
         AtomicReference<AgentGrpcClient.CancellableCall> callRef = new AtomicReference<>();
         AtomicBoolean cancelPending = new AtomicBoolean(false);
         ActiveExecution execution = new ActiveExecution(() -> {
@@ -263,6 +263,7 @@ final class AgentRunRequests {
         }
         ConversationHistory assistant = run.getAssistantMessageId() == null
                 ? null : owner.historyMapper.selectById(run.getAssistantMessageId());
+        owner.applyDiaryVisibility(run.getUserId(), assistant);
         if (assistant != null) {
             if (assistant.getContent() != null && !assistant.getContent().isEmpty()) {
                 owner.sendEvent(emitter, "delta", Map.of("content", assistant.getContent()));

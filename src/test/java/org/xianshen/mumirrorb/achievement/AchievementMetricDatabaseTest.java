@@ -32,7 +32,7 @@ class AchievementMetricDatabaseTest {
         admin.execute("CREATE SCHEMA "+schema);
         var props=new Properties();props.setProperty("currentSchema",schema+",public");ds.setConnectionProperties(props);
         db=new JdbcTemplate(ds);
-        db.execute(resource("db/schema.sql"));
+        db.execute(resource("db/schema.sql").replace("mirror_ai", schema + "_ai"));
         tx=new TransactionTemplate(new DataSourceTransactionManager(ds));
         var json=new ObjectMapper();
         var tarot=new TarotCatalog(json);
@@ -48,7 +48,7 @@ class AchievementMetricDatabaseTest {
         db.update("INSERT INTO users(id,username,password_hash) VALUES(?,?,'test')",owner,"metrics-"+owner);
         return owner;
     }
-    @AfterAll static void cleanup() { if(admin!=null&&schema!=null) admin.execute("DROP SCHEMA "+schema+" CASCADE"); }
+    @AfterAll static void cleanup() { if(admin!=null&&schema!=null) admin.execute("DROP SCHEMA IF EXISTS "+schema+"_ai, "+schema+" CASCADE"); }
     static Set<String> allMetrics() {
         Set<String> requested=new HashSet<>(catalog.metrics());
         plating.elements().forEachRemaining(rule->requested.addAll(AchievementRules.metrics(rule.path("rule"))));

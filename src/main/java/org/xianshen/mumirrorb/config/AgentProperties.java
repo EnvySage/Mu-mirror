@@ -18,4 +18,5 @@ public class AgentProperties {
     private int maxPlanRounds = 4;
     private int leaseSeconds = 30;
     private int heartbeatSeconds = 10;
+    private boolean diaryRecallDiagnosticsEnabled;
 }

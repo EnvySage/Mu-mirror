@@ -55,6 +55,21 @@ public interface ActionProposalMapper {
     @ResultMap("actionProposal")
     List<ActionProposal> listRecordWorkflows(@Param("userId") UUID userId);
 
+    @Select("""
+            SELECT a.* FROM assistant_actions a JOIN user_terms t
+              ON t.user_id=a.user_id AND t.id::text=a.payload->>'termId'
+            WHERE a.user_id=#{userId}::uuid AND a.kind='glossary.revise' AND a.state='PENDING'
+              AND t.status='confirmed' AND t.version::text=a.payload->>'baseVersion'
+              AND (a.payload->>'expiresAt')::timestamptz > now()
+              AND EXISTS (SELECT 1 FROM mirror_ai.record_chunks c
+                JOIN chunks src ON src.id=c.chunk_id AND src.user_id=c.user_id
+                WHERE c.user_id=a.user_id AND c.record_id::text=a.payload->>'sourceRecordId'
+                  AND c.chunk_id::text=a.payload->>'sourceChunkId' AND src.content_version::text=a.payload->>'sourceContentVersion')
+            ORDER BY a.created_at DESC, a.id DESC LIMIT 30
+            """)
+    @ResultMap("actionProposal")
+    List<ActionProposal> listGlossaryRevisions(@Param("userId") UUID userId);
+
     @Select("SELECT EXISTS(SELECT 1 FROM chat_sessions WHERE id = #{sessionId}::uuid AND user_id = #{userId}::uuid)")
     boolean sessionOwned(@Param("userId") UUID userId, @Param("sessionId") UUID sessionId);
 
@@ -91,4 +106,35 @@ public interface ActionProposalMapper {
             WHERE id = #{p.id}::uuid AND user_id = #{p.userId}::uuid AND version = #{expectedVersion}
             """)
     int save(@Param("p") ActionProposal proposal, @Param("expectedVersion") int expectedVersion);
+
+    @Update("""
+            UPDATE assistant_actions SET
+              payload = #{p.payload,typeHandler=org.xianshen.mumirrorb.common.handler.JsonNodeTypeHandler},
+              preview = #{p.preview,typeHandler=org.xianshen.mumirrorb.common.handler.JsonNodeTypeHandler},
+              updated_at = NOW()
+            WHERE id=#{p.id}::uuid AND user_id=#{p.userId}::uuid AND version=#{version}
+              AND state='PENDING' AND preparation_status='READY'
+              AND payload#>>'{recordDraft,suggestionStatus}'='PENDING'
+            """)
+    int saveSuggestions(@Param("p") ActionProposal proposal, @Param("version") int version);
+
+    @Update("""
+            UPDATE assistant_actions SET
+              payload=jsonb_set(payload,'{recordDraft,suggestionStatus}','"FAILED"'),
+              preview=jsonb_set(preview,'{recordDraft,suggestionStatus}','"FAILED"'),
+              updated_at=NOW()
+            WHERE state='PENDING' AND preparation_status='READY'
+              AND payload#>>'{recordDraft,suggestionStatus}'='PENDING'
+              AND ((#{actionId}::uuid IS NULL AND updated_at < NOW() - INTERVAL '5 minutes')
+                OR (id=#{actionId}::uuid AND user_id=#{userId}::uuid AND version=#{version}))
+            """)
+    int failSuggestions(@Param("userId") UUID userId, @Param("actionId") UUID actionId, @Param("version") int version);
+
+    @Update("""
+            UPDATE assistant_actions SET preparation_status='FAILED', error_code='PREPARATION_FAILED',
+              version=version+1, updated_at=NOW()
+            WHERE state='PENDING' AND preparation_status='RUNNING'
+              AND kind IN ('record.create','record.organize') AND updated_at < NOW() - INTERVAL '5 minutes'
+            """)
+    int expireRecordPreparation();
 }

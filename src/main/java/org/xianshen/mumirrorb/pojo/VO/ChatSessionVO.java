@@ -69,6 +69,9 @@ public class ChatSessionVO {
         @Schema(description = "消息ID", example = "1")
         private Long id;
 
+        @Schema(description = "回复对应的对话运行编号，旧消息可能为空")
+        private UUID runId;
+
         @Schema(description = "角色", example = "assistant", allowableValues = {"user", "assistant"})
         private String role;
 

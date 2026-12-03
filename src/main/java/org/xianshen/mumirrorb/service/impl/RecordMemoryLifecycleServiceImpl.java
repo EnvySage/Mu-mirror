@@ -40,7 +40,7 @@ public class RecordMemoryLifecycleServiceImpl implements RecordMemoryLifecycleSe
         record.setMemoryState(RecordMemoryState.READY);
         record.setUpdatedAt(OffsetDateTime.now());
         records.updateById(record);
-        if (growthService != null && record.getGrowthSuggestions() != null && !record.getGrowthSuggestions().isBlank()
+        if (growthService != null && growthService.axesConfigured(userId) && record.getGrowthSuggestions() != null && !record.getGrowthSuggestions().isBlank()
                 && record.getGrowthAxesVersion() != null && growthService.axesVersion(userId) == record.getGrowthAxesVersion()) {
             try {
                 var mapper = new com.fasterxml.jackson.databind.ObjectMapper();

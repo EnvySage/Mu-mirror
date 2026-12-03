@@ -49,14 +49,7 @@ final class GlossaryInjection {
 
     @Transactional(readOnly = true)
     public List<UserTermVO> confirmedForInjection(UUID userId) {
-        CacheEntry entry = owner.injectionCache.get(userId);
-        long now = System.currentTimeMillis();
-        if (entry != null && now - entry.loadedAt() < owner.CACHE_TTL_MS) {
-            return entry.terms();
-        }
-        List<UserTermVO> terms = owner.toVOList(owner.termMapper.selectConfirmedTop(userId, owner.INJECTION_LIMIT));
-        owner.injectionCache.put(userId, new CacheEntry(now, terms));
-        return terms;
+        return owner.toVOList(owner.termMapper.selectConfirmedTop(userId, owner.INJECTION_LIMIT));
     }
 
 
@@ -78,7 +71,6 @@ final class GlossaryInjection {
         }
         if (!matched.isEmpty()) {
             if (owner.achievementActivity != null) owner.achievementActivity.glossaryMatched(userId, query);
-            owner.invalidateCache(userId); // hit_count 变了，缓存里的排序过期
             owner.log.debug("ExtractIntent query 侧命中 {} 个词条，用户: {}", matched.size(), userId);
         }
         return matched;
@@ -94,14 +86,11 @@ final class GlossaryInjection {
         if (distinctIds.isEmpty() || owner.agentRunMapper.applyGlossaryHitsOnce(userId, runId) != 1) {
             return;
         }
-        int updated = owner.termMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<UserTerm>()
+        owner.termMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<UserTerm>()
                 .eq(UserTerm::getUserId, userId)
                 .eq(UserTerm::getStatus, "confirmed")
                 .in(UserTerm::getId, distinctIds)
                 .setSql("query_hit_count = COALESCE(query_hit_count, 0) + 1"));
-        if (updated > 0) {
-            owner.invalidateCache(userId);
-        }
     }
 
 
@@ -148,7 +137,4 @@ final class GlossaryInjection {
 
 
 
-    protected void invalidateCache(UUID userId) {
-        owner.injectionCache.remove(userId);
-    }
 }

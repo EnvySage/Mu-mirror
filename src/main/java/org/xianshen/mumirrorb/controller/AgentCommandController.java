@@ -14,6 +14,8 @@ import org.xianshen.mumirrorb.agent.AgentCommandException;
 import org.xianshen.mumirrorb.agent.AgentCommandResponse;
 import org.xianshen.mumirrorb.agent.AgentCommandService;
 import org.xianshen.mumirrorb.agent.AgentCreateRecordRequest;
+import org.xianshen.mumirrorb.agent.AgentDisciplineCommand;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.xianshen.mumirrorb.agent.VerifiedGrant;
 
 import java.util.Optional;
@@ -26,10 +28,16 @@ import java.util.UUID;
 public class AgentCommandController {
 
     private final AgentCommandService commandService;
+    private final AgentDisciplineCommand disciplineCommand;
 
     @PostMapping("/create-record")
     public AgentCommandResponse createRecord(@RequestBody AgentCreateRecordRequest request) {
         return commandService.createRecord(currentGrant(), request.runId(), request.callId(), request.content());
+    }
+
+    @GetMapping("/discipline-day/{date}")
+    public AgentDisciplineCommand.Day getDisciplineDay(@PathVariable String date, @RequestParam UUID runId) {
+        return disciplineCommand.read(currentGrant(), runId, date);
     }
 
     @GetMapping("/receipts/{callId}")

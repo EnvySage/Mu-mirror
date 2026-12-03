@@ -9,7 +9,7 @@ import java.util.UUID;
  * 每日总结服务（设计文档 6.7，路线图阶段 5）
  *
  * <p>系统 Record 方案（裁决 #17）：总结 = Record(source='system', status='done')
- * + Chunk(metadata.contentType='daily_summary', metadata.summaryDate)，跳管道跳审核，直接 Embed。</p>
+ * + Chunk(metadata.contentType='daily_summary', metadata.summaryDate)，保留用于鉴权的原文片段版本。</p>
  */
 public interface SummaryService {
 

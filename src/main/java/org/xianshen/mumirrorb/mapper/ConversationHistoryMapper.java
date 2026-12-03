@@ -28,7 +28,7 @@ public interface ConversationHistoryMapper extends BaseMapper<ConversationHistor
     }
 
     /**
-     * 指定会话的历史消息（时间正序，前端渲染顺序）
+     * 指定会话的历史消息（按持久化消息序号正序）
      *
      * <p>实现走 MP wrapper（autoResultMap）：@Select 返回实体时 JSONB 字段靠全局注册表
      * 自动映射，多个 List handler 竞争会选中错误的 Handler（E2E 联调实测），wrapper
@@ -38,7 +38,7 @@ public interface ConversationHistoryMapper extends BaseMapper<ConversationHistor
         return selectList(new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<ConversationHistory>()
                 .eq(ConversationHistory::getSessionId, sessionId)
                 .eq(ConversationHistory::getUserId, userId)
-                .orderByAsc(ConversationHistory::getCreatedAt));
+                .orderByAsc(ConversationHistory::getId));
     }
 
     /**

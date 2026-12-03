@@ -17,15 +17,20 @@ import org.mockito.ArgumentMatchers;
 import org.xianshen.mumirrorb.pojo.DO.GrowthAxis;
 
 class GrowthServiceTest {
-    @Test void initializesExactlyFiveStableDefaultAxes() {
+    @Test void readsDefaultPreviewWithoutEnablingOrWritingAxes() {
         var axes = Mockito.mock(GrowthAxisMapper.class);
         var entries = Mockito.mock(GrowthEntryMapper.class);
-        var service = new GrowthServiceImpl(axes, entries,
-                Mockito.mock(GrowthAxisHistoryMapper.class), Mockito.mock(GrowthEntryHistoryMapper.class),
-                new GrowthProperties());
-        var result = service.axes(UUID.randomUUID());
+        var history = Mockito.mock(GrowthAxisHistoryMapper.class);
+        var userId = UUID.randomUUID();
+        var service = new GrowthServiceImpl(axes, entries, history,
+                Mockito.mock(GrowthEntryHistoryMapper.class), new GrowthProperties());
+
+        var result = service.axes(userId);
         assertEquals(5, result.size());
-        assertEquals(5, result.stream().map(a -> a.getId()).distinct().count());
+        assertFalse(service.axesConfigured(userId));
+        assertEquals(0, service.axesVersion(userId));
+        Mockito.verify(axes, Mockito.never()).insertDefaultIfAbsent(ArgumentMatchers.any());
+        Mockito.verifyNoInteractions(history);
     }
 
     @Test void aggregateVersionAdvancesWhenDifferentAxesAreRenamed() {
@@ -48,6 +53,8 @@ class GrowthServiceTest {
                 Mockito.mock(GrowthAxisHistoryMapper.class), Mockito.mock(GrowthEntryHistoryMapper.class),
                 new GrowthProperties());
 
+        Mockito.when(axesMapper.setupState(userId)).thenReturn(true);
+        Mockito.when(axesMapper.lockSetup(userId)).thenReturn(true);
         assertEquals(5, service.axesVersion(userId));
         var firstEdit = defaults.stream().map(axis -> new GrowthProperties.Axis(axis.getId(), axis.getName(), axis.getDescription())).toList();
         firstEdit.get(0).setName("新学识");

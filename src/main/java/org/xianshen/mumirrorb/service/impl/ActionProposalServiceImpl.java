@@ -115,9 +115,14 @@ public class ActionProposalServiceImpl implements ActionProposalService {
         ready(proposal);
         payload(body.getPayload());
         handler(proposal.getKind()).validateEdit(proposal.getKind(), proposal.getPayload(), body.getPayload());
-        JsonNode preview = preview(handler(proposal.getKind()), userId, proposal.getKind(), body.getPayload());
+        JsonNode edited = body.getPayload().deepCopy();
+        if (handler(proposal.getKind()) instanceof RecordActionHandler
+                && edited.path("recordDraft") instanceof ObjectNode draft) {
+            draft.remove(List.of("suggestionStatus", "suggestionError", "suggestedAxesVersion", "suggestedGrowth"));
+        }
+        JsonNode preview = preview(handler(proposal.getKind()), userId, proposal.getKind(), edited);
         JsonNode preparedPayload = Objects.requireNonNull(handler(proposal.getKind())
-                .persistedPayload(proposal.getKind(), body.getPayload(), preview));
+                .persistedPayload(proposal.getKind(), edited, preview));
         handler(proposal.getKind()).validatePreparation(proposal.getKind(), preparedPayload, preview);
         int version = proposal.getVersion();
         proposal.setPayload(preparedPayload.deepCopy());
@@ -222,10 +227,9 @@ public class ActionProposalServiceImpl implements ActionProposalService {
     }
 
     @Override
-    @Transactional
     public void completePreparation(UUID userId, UUID actionId, int preparationVersion) {
         if (userId == null || actionId == null || preparationVersion < 1) return;
-        ActionProposal proposal = mapper.lockOwned(userId, actionId);
+        ActionProposal proposal = mapper.findOwned(userId, actionId);
         if (proposal == null || !"PENDING".equals(proposal.getState())
                 || !"RUNNING".equals(proposal.getPreparationStatus())
                 || proposal.getVersion() != preparationVersion) return;
@@ -256,6 +260,8 @@ public class ActionProposalServiceImpl implements ActionProposalService {
                 JsonNode fallbackPayload = Objects.requireNonNull(handler.persistedPayload(
                         proposal.getKind(), proposal.getPayload(), fallback));
                 handler.validatePreparation(proposal.getKind(), fallbackPayload, fallback);
+                if (!proposal.getTargetVersions().equals(fallback.path("targetVersions")))
+                    throw new IllegalStateException("来源记录在准备期间已变化");
                 proposal.setPayload(fallbackPayload.deepCopy());
                 proposal.setPreview(fallback);
                 proposal.setTargetVersions(fallback.path("targetVersions").deepCopy());
@@ -267,7 +273,41 @@ public class ActionProposalServiceImpl implements ActionProposalService {
                 ((ObjectNode) proposal.getPreview()).put("preparationError", "候选准备失败，请稍后重新准备");
             }
         }
-        save(proposal, oldVersion);
+        proposal.setVersion(oldVersion + 1);
+        proposal.setUpdatedAt(OffsetDateTime.now());
+        if (mapper.save(proposal, oldVersion) != 1) return;
+        if (events != null && isSuggestionPending(proposal)) {
+            try {
+                events.publishEvent(new RecordSuggestionsRequestedEvent(userId, actionId, proposal.getVersion()));
+            } catch (org.springframework.core.task.TaskRejectedException rejected) {
+                mapper.failSuggestions(userId, actionId, proposal.getVersion());
+            }
+        }
+    }
+
+    @Override
+    public void completeRecordSuggestions(UUID userId, UUID actionId, int version) {
+        var proposal = mapper.findOwned(userId, actionId);
+        if (!isSuggestionPending(proposal) || proposal.getVersion() != version
+                || !(handler(proposal.getKind()) instanceof RecordActionHandler record)) return;
+        try {
+            JsonNode updated = preparationPreview(record.suggestionsPreview(userId, proposal.getKind(), proposal.getPayload()));
+            if (!proposal.getTargetVersions().equals(updated.path("targetVersions"))) {
+                mapper.failSuggestions(userId, actionId, version);
+                return;
+            }
+            proposal.setPayload(record.persistedPayload(proposal.getKind(), proposal.getPayload(), updated));
+            proposal.setPreview(updated);
+            mapper.saveSuggestions(proposal, version);
+        } catch (RuntimeException failure) {
+            mapper.failSuggestions(userId, actionId, version);
+        }
+    }
+
+    private boolean isSuggestionPending(ActionProposal proposal) {
+        return proposal != null && "PENDING".equals(proposal.getState())
+                && "READY".equals(proposal.getPreparationStatus())
+                && "PENDING".equals(proposal.getPayload().path("recordDraft").path("suggestionStatus").asText());
     }
 
     private ActionProposal owned(UUID userId, UUID actionId, boolean lock) {

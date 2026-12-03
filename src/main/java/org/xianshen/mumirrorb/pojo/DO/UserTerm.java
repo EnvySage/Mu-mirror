@@ -58,6 +58,8 @@ public class UserTerm {
     /** 状态：pending / confirmed / dismissed */
     @Schema(description = "状态", example = "pending", allowableValues = {"pending", "confirmed", "dismissed"})
     private String status;
+    private Long version;
+    private String origin;
 
     /** 用户提问命中数（注入优先级，高者优先注入） */
     @Schema(description = "提问命中数", example = "3")
@@ -78,6 +80,7 @@ public class UserTerm {
     /** 佐证 chunk（溯源；chunk 删除时置 NULL） */
     @Schema(description = "佐证chunk ID", example = "42")
     private Long sourceChunkId;
+    private Long sourceContentVersion;
 
     /**
      * 佐证 chunk 所在记录 ID（F 契约：前端跳记录详情直接用 record id）

@@ -59,6 +59,16 @@ public class AgentRunService {
     protected final AssistantContextService assistantContextService;
     @org.springframework.beans.factory.annotation.Autowired
     protected org.xianshen.mumirrorb.service.TarotChatContextService tarotChatContext;
+    @org.springframework.beans.factory.annotation.Autowired
+    protected DiarySourceVisibility diarySourceVisibility;
+
+    protected void applyDiaryVisibility(UUID userId, org.xianshen.mumirrorb.pojo.DO.ConversationHistory message) {
+        if (message != null && diarySourceVisibility != null && !diarySourceVisibility.canReplay(userId, message.getSources())) {
+            message.setContent(DiarySourceVisibility.UNAVAILABLE);
+            message.setSources(List.of());
+            message.setVaultRefs(List.of());
+        }
+    }
     protected final DailyChatSessionResolver dailySessionResolver;
     protected final AgentGrpcClient agentGrpcClient;
     protected final AgentLifecycleService lifecycle;

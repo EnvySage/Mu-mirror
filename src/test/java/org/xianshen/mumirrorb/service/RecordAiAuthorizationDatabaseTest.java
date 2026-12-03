@@ -14,6 +14,8 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.transaction.annotation.Transactional;
 import org.mybatis.spring.annotation.MapperScan;
+import org.xianshen.mumirrorb.action.GlossaryRevisionHandler;
+import org.xianshen.mumirrorb.mapper.ActionProposalMapper;
 import org.xianshen.mumirrorb.common.enums.RecordStatus;
 import org.xianshen.mumirrorb.common.enums.RecordMemoryState;
 import org.xianshen.mumirrorb.grpc.AiGrpcClient;
@@ -21,25 +23,34 @@ import org.xianshen.mumirrorb.grpc.gen.EmbeddingProto;
 import org.xianshen.mumirrorb.mapper.ChatSearchMapper;
 import org.xianshen.mumirrorb.mapper.ChunkMapper;
 import org.xianshen.mumirrorb.mapper.ChunkEmbeddingJobMapper;
+import org.xianshen.mumirrorb.mapper.DailySummaryMapper;
 import org.xianshen.mumirrorb.mapper.ProfileSnapshotMapper;
 import org.xianshen.mumirrorb.mapper.ProfileStatsMapper;
 import org.xianshen.mumirrorb.mapper.RecordMapper;
 import org.xianshen.mumirrorb.mapper.SnapshotInputMapper;
+import org.xianshen.mumirrorb.mapper.SettingsMapper;
 import org.xianshen.mumirrorb.pojo.DO.Chunk;
 import org.xianshen.mumirrorb.pojo.DO.ProfileSnapshot;
 import org.xianshen.mumirrorb.pojo.DO.Record;
 import org.xianshen.mumirrorb.pojo.DO.SnapshotInput;
+import org.xianshen.mumirrorb.pojo.DO.UserSettings;
 import org.xianshen.mumirrorb.pojo.DTO.ChunkDTO;
+import org.xianshen.mumirrorb.pojo.DTO.ActionConfirmDTO;
+import org.xianshen.mumirrorb.pojo.DTO.ActionPrepareDTO;
 import org.xianshen.mumirrorb.pojo.DTO.RecordDTO;
 import org.xianshen.mumirrorb.pojo.DTO.SnapshotSourceRef;
 import org.xianshen.mumirrorb.service.impl.ChunkServiceImpl;
+import org.xianshen.mumirrorb.service.impl.ActionProposalServiceImpl;
 import org.xianshen.mumirrorb.service.impl.ChunkEmbeddingJobServiceImpl;
 import org.xianshen.mumirrorb.service.impl.RecordServiceImpl;
 import org.xianshen.mumirrorb.service.impl.RecordMemoryLifecycleServiceImpl;
 import org.xianshen.mumirrorb.service.impl.SnapshotLineageService;
+import org.xianshen.mumirrorb.service.impl.SummaryServiceImpl;
 import org.xianshen.mumirrorb.maintenance.ChunkEmbeddingWorker;
 
 import java.time.OffsetDateTime;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -87,6 +98,12 @@ class RecordAiAuthorizationDatabaseTest {
 
     @Autowired
     private ProfileStatsMapper profileStatsMapper;
+
+    @Autowired
+    private DailySummaryMapper dailySummaryMapper;
+
+    @Autowired
+    private ActionProposalMapper actionProposalMapper;
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
@@ -350,6 +367,77 @@ class RecordAiAuthorizationDatabaseTest {
         Map<String, Object> correction = chunkMapper.selectCorrectionIndex(userId, since, until).get(0);
         assertEquals(record.getId(), ((Number) correction.get("recordId")).longValue());
         assertEquals(chunk.getId(), ((Number) correction.get("chunkId")).longValue());
+    }
+
+    @Test
+    void dailySummaryRevalidatesSourcesAfterModelAndBeforeReadingHistory() {
+        UUID userId = createUser();
+        Record record = createDoneRecord(userId);
+        Chunk chunk = createChunk(userId, record.getId(), "已确认的日记原句。".repeat(20), Map.of());
+        ZoneId shanghai = ZoneId.of("Asia/Shanghai");
+        LocalDate yesterday = LocalDate.now(shanghai).minusDays(1);
+        jdbcTemplate.update("""
+                UPDATE records SET memory_state = 'READY', index_policy_version = 1, created_at = ?
+                WHERE id = ?
+                """, yesterday.atTime(12, 0).atZone(shanghai).toOffsetDateTime(), record.getId());
+        jdbcTemplate.update("UPDATE chunks SET ai_memory_approved = true WHERE id = ?", chunk.getId());
+
+        SettingsMapper settings = mock(SettingsMapper.class);
+        var configured = new UserSettings();
+        configured.setAiApiKey("fixture-only");
+        when(settings.selectOne(any())).thenReturn(configured);
+        AiGrpcClient ai = mock(AiGrpcClient.class);
+        when(ai.chatBlocking(eq(userId), any())).thenAnswer(call -> {
+            assertTrue(call.<org.xianshen.mumirrorb.grpc.gen.MirrorChatProto.ChatRequest>getArgument(1).getDailyDiaryRecap());
+            jdbcTemplate.update("UPDATE chunks SET ai_memory_approved = false WHERE id = ?", chunk.getId());
+            return "本次生成时来源已撤权";
+        }).thenReturn("新的日报");
+        var summary = new SummaryServiceImpl(dailySummaryMapper, recordMapper, chunkMapper, settings, ai,
+                new com.fasterxml.jackson.databind.ObjectMapper(), new SnapshotLineageService(profileSnapshotMapper));
+
+        assertNull(summary.generateForUser(userId, yesterday, false));
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM records WHERE user_id=? AND source='system'", Integer.class, userId));
+
+        jdbcTemplate.update("UPDATE chunks SET ai_memory_approved = true WHERE id = ?", chunk.getId());
+        var report = summary.generateForUser(userId, yesterday, false);
+        assertNotNull(report);
+        jdbcTemplate.update("UPDATE chunks SET ai_memory_approved = false WHERE id = ?", chunk.getId());
+        assertTrue(summary.list(userId, yesterday.toString()).isEmpty());
+
+        jdbcTemplate.update("UPDATE chunks SET ai_memory_approved = true, segment = ?, content_version = 2 WHERE id = ?",
+                "妈妈没说她不回来吃饭。", chunk.getId());
+        assertEquals("妈妈没说她不回来吃饭。", summary.generateForUser(userId, yesterday, true).getContent());
+        verify(ai, times(2)).chatBlocking(eq(userId), any());
+    }
+
+    @Test
+    void glossaryRevisionConfirmsThroughStoredCardOnceAndKeepsThePriorMeaning() {
+        UUID userId = createUser();
+        Record record = createDoneRecord(userId);
+        Chunk chunk = createChunk(userId, record.getId(), "小蓝现在指通勤自行车", Map.of());
+        jdbcTemplate.update("UPDATE records SET memory_state='READY', index_policy_version=1 WHERE id=?", record.getId());
+        jdbcTemplate.update("UPDATE chunks SET ai_memory_approved=true WHERE id=?", chunk.getId());
+        long termId = jdbcTemplate.queryForObject("""
+                INSERT INTO user_terms(user_id, term, description, status, origin)
+                VALUES (?, '小蓝', '旧雨伞', 'confirmed', 'manual') RETURNING id
+                """, Long.class, userId);
+        var json = new com.fasterxml.jackson.databind.ObjectMapper();
+        var actions = new ActionProposalServiceImpl(actionProposalMapper,
+                List.of(new GlossaryRevisionHandler(jdbcTemplate, json)));
+        var draft = json.createObjectNode().put("termId", termId).put("baseVersion", 1)
+                .put("description", "通勤自行车").put("sourceRecordId", record.getId()).put("sourceChunkId", chunk.getId())
+                .put("sourceContentVersion", 1).put("expiresAt", OffsetDateTime.now().plusDays(1).toString());
+        draft.putArray("aliases");
+        var card = actions.prepare(userId, new ActionPrepareDTO("glossary.revise", draft, "first", null, null));
+        var competing = actions.prepare(userId, new ActionPrepareDTO("glossary.revise", draft, "competing", null, null));
+        assertEquals("旧雨伞", jdbcTemplate.queryForObject("SELECT description FROM user_terms WHERE id=?", String.class, termId));
+        assertEquals("SUCCEEDED", actions.confirm(userId, card.getId(), new ActionConfirmDTO(1, "confirm")).getState());
+        assertEquals("SUCCEEDED", actions.confirm(userId, card.getId(), new ActionConfirmDTO(1, "retry")).getState());
+        assertThrows(org.xianshen.mumirrorb.common.exception.BusinessException.class,
+                () -> actions.confirm(userId, competing.getId(), new ActionConfirmDTO(1, "too-late")));
+        assertEquals(List.of("旧雨伞", "通勤自行车"), jdbcTemplate.queryForList(
+                "SELECT description FROM user_term_versions WHERE term_id=? ORDER BY version", String.class, termId));
     }
 
     @Test

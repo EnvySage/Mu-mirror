@@ -70,6 +70,10 @@ public class RecordActionHandler implements ActionHandler {
         return recordActionPreparation.completePreparationPreview(userId, kind, payload);
     }
 
+    public JsonNode suggestionsPreview(UUID userId, String kind, JsonNode payload) {
+        return recordActionPreparation.suggestionsPreview(userId, kind, payload);
+    }
+
     @Override
     public JsonNode failedPreparationPreview(UUID userId, String kind, JsonNode payload, Exception error) {
         return recordActionPreparation.failedPreparationPreview(userId, kind, payload, error);

@@ -42,7 +42,7 @@ import static org.mockito.Mockito.when;
 /**
  * 个人词典服务单测（lexicon-design.md 2/3/4/5c）
  *
- * <p>覆盖：top30 截断 / 60s 缓存命中与失效 / alias query 匹配 + query_hit_count 自增 /
+ * <p>覆盖：top30 截断 / 即时授权核对 / alias query 匹配 + query_hit_count 自增 /
  * confirm/dismiss 状态机 / 手动新增 confirmed / ExtractTerms 降级（Python 未上线不炸）/
  * 月度漂移打回 / 候选落 pending + evidence 计数。</p>
  */
@@ -121,24 +121,16 @@ class GlossaryServiceTest {
     }
 
     @Test
-    @DisplayName("60s 缓存：同用户两次调用只查一次库；写入操作后缓存失效重新加载")
-    void injection_cacheHitThenInvalidate() {
-        org.mockito.Mockito.doReturn(List.of(term(1, nextTerm(), "confirmed", 5, null))).when(termMapper).selectConfirmedTop(eq(USER_ID), anyInt());
-
-        glossaryService.confirmedForInjection(USER_ID);
-        glossaryService.confirmedForInjection(USER_ID);
-        glossaryService.confirmedForInjection(USER_ID);
-        verify(termMapper, times(1)).selectConfirmedTop(eq(USER_ID), anyInt());
-
-        // confirm 触发失效：下次调用重新查库
-        org.mockito.Mockito.doReturn(term(9, nextTerm(), "pending", 0, null)).when(termMapper).selectById(9L);
-        glossaryService.confirm(9L, USER_ID, null, null);
-        glossaryService.confirmedForInjection(USER_ID);
-        verify(termMapper, times(2)).selectConfirmedTop(eq(USER_ID), anyInt());
+    void injectionReadsCurrentAuthorizationOnEveryCall() {
+        var entry = term(1, nextTerm(), "confirmed", 5, null);
+        org.mockito.Mockito.when(termMapper.selectConfirmedTop(USER_ID, 30))
+                .thenReturn(List.of(entry), List.of());
+        assertEquals(1, glossaryService.confirmedForInjection(USER_ID).size());
+        assertEquals(List.of(), glossaryService.confirmedForInjection(USER_ID));
     }
 
     @Test
-    @DisplayName("不同用户缓存隔离：B 用户不命中 A 用户缓存")
+    @DisplayName("不同用户的已确认词条不混用")
     void injection_cacheIsolatedPerUser() {
         org.mockito.Mockito.doReturn(List.of()).when(termMapper).selectConfirmedTop(eq(USER_ID), anyInt());
         glossaryService.confirmedForInjection(USER_ID);
@@ -305,17 +297,15 @@ class GlossaryServiceTest {
     }
 
     @Test
-    @DisplayName("抽取：RPC 正常 → new 落 pending；evidence 只加计数；update 打回 pending")
+    @DisplayName("抽取：RPC 正常 → new 落 pending；evidence 只加计数；update 不改生效词条")
     void extract_candidatesClassified() {
         String newTerm = nextTerm(), evidTerm = nextTerm(), updTerm = nextTerm();
         org.mockito.Mockito.doReturn(List.of(recordOf(7L))).when(recordMapper).selectList(any());
-        org.mockito.Mockito.doReturn(List.of(Chunk.builder() .id(5L).recordId(7L).userId(USER_ID).segment("语料").content("语料").build())).when(chunkMapper).selectList(any());
+        org.mockito.Mockito.doReturn(List.of(Chunk.builder() .id(5L).recordId(7L).userId(USER_ID).contentVersion(1L).segment("语料").content("语料").build())).when(chunkMapper).selectList(any());
         org.mockito.Mockito.doReturn(RecordProcessorProto.ExtractTermsReply.newBuilder() .addCandidates(candidate(newTerm, "new", 5L)) .addCandidates(candidate(evidTerm, "evidence", 5L)) .addCandidates(candidate(updTerm, "update", 5L)) .build()).when(aiGrpcClient).extractTerms(eq(USER_ID), any());
         // evidence 目标 = 已有 pending 词；update 目标 = 已有 confirmed 词
         org.mockito.Mockito.doReturn(List.of( term(20, evidTerm, "pending", 0, null), term(21, updTerm, "confirmed", 0, null))).when(termMapper).selectByUser(USER_ID);
-        // update 候选按 (userId, term) 查已有词：返回 confirmed 的 updTerm（触发打回 pending）
-        org.mockito.Mockito.doReturn(term(21, updTerm, "confirmed", 0, null)).when(termMapper).selectOne(any());
-        org.mockito.Mockito.doReturn(Chunk.builder().id(5L).recordId(7L).userId(USER_ID).build()).when(chunkMapper).selectById(5L);
+        when(termMapper.isReadableSource(USER_ID, 7L, 5L, 1L)).thenReturn(true);
 
         List<org.xianshen.mumirrorb.pojo.VO.GlossaryGroupVO.UserTermVO> created = glossaryService.extractForUser(USER_ID);
 
@@ -329,9 +319,9 @@ class GlossaryServiceTest {
         assertEquals(newTerm, insertCaptor.getValue().getTerm());
         assertEquals("pending", insertCaptor.getValue().getStatus());
         assertEquals(7L, insertCaptor.getValue().getSourceRecordId()); // F 契约：record id 反查
-        // update 打回仍发生（已有 confirmed 词被迁移 pending）
-        verify(termMapper).updateById(org.mockito.ArgumentMatchers.argThat(t ->
-                t != null && updTerm.equals(t.getTerm()) && "pending".equals(t.getStatus())));
+        verify(termMapper, never()).updateById(org.mockito.ArgumentMatchers.argThat(t ->
+                t != null && updTerm.equals(t.getTerm())));
+
     }
 
     @Test
@@ -373,41 +363,30 @@ class GlossaryServiceTest {
     // ==================== 佐证归属校验（2026-09-23） ====================
 
     @Test
-    @DisplayName("佐证校验：chunk 不属于该用户 → 两列留空，不挂到别人的记录上")
+    @DisplayName("佐证不在本轮语料内 → 不保存候选")
     void extract_foreignChunkId_dropped() {
         String newTerm = nextTerm();
-        UUID otherUser = UUID.randomUUID();
         org.mockito.Mockito.doReturn(List.of(recordOf(7L))).when(recordMapper).selectList(any());
-        org.mockito.Mockito.doReturn(List.of(Chunk.builder().id(5L).recordId(7L).userId(USER_ID).segment("语料").content("语料").build())).when(chunkMapper).selectList(any());
+        org.mockito.Mockito.doReturn(List.of(Chunk.builder().id(5L).recordId(7L).userId(USER_ID).contentVersion(1L).segment("语料").content("语料").build())).when(chunkMapper).selectList(any());
         org.mockito.Mockito.doReturn(RecordProcessorProto.ExtractTermsReply.newBuilder()
                 .addCandidates(candidate(newTerm, "new", 99L)).build()).when(aiGrpcClient).extractTerms(eq(USER_ID), any());
-        // 99 号 chunk 存在，但归别人——LLM 写错数字时会命中这种行
-        org.mockito.Mockito.doReturn(Chunk.builder().id(99L).recordId(888L).userId(otherUser).build()).when(chunkMapper).selectById(99L);
 
-        glossaryService.extractForUser(USER_ID);
-
-        ArgumentCaptor<UserTerm> captor = ArgumentCaptor.forClass(UserTerm.class);
-        verify(termMapper).insert(captor.capture());
-        assertEquals(null, captor.getValue().getSourceChunkId());
-        assertEquals(null, captor.getValue().getSourceRecordId());
+        assertTrue(glossaryService.extractForUser(USER_ID).isEmpty());
+        verify(termMapper, never()).insert(any(UserTerm.class));
     }
 
     @Test
-    @DisplayName("佐证校验：chunk 不存在 → 两列留空")
-    void extract_missingChunkId_dropped() {
+    @DisplayName("佐证版本变化 → 不保存候选")
+    void extract_changedChunkVersion_dropped() {
         String newTerm = nextTerm();
         org.mockito.Mockito.doReturn(List.of(recordOf(7L))).when(recordMapper).selectList(any());
-        org.mockito.Mockito.doReturn(List.of(Chunk.builder().id(5L).recordId(7L).userId(USER_ID).segment("语料").content("语料").build())).when(chunkMapper).selectList(any());
+        org.mockito.Mockito.doReturn(List.of(Chunk.builder().id(5L).recordId(7L).userId(USER_ID).contentVersion(1L).segment("语料").content("语料").build())).when(chunkMapper).selectList(any());
         org.mockito.Mockito.doReturn(RecordProcessorProto.ExtractTermsReply.newBuilder()
-                .addCandidates(candidate(newTerm, "new", 99L)).build()).when(aiGrpcClient).extractTerms(eq(USER_ID), any());
-        org.mockito.Mockito.doReturn(null).when(chunkMapper).selectById(99L);
+                .addCandidates(candidate(newTerm, "new", 5L)).build()).when(aiGrpcClient).extractTerms(eq(USER_ID), any());
+        when(termMapper.isReadableSource(USER_ID, 7L, 5L, 1L)).thenReturn(false);
 
-        glossaryService.extractForUser(USER_ID);
-
-        ArgumentCaptor<UserTerm> captor = ArgumentCaptor.forClass(UserTerm.class);
-        verify(termMapper).insert(captor.capture());
-        assertEquals(null, captor.getValue().getSourceChunkId());
-        assertEquals(null, captor.getValue().getSourceRecordId());
+        assertTrue(glossaryService.extractForUser(USER_ID).isEmpty());
+        verify(termMapper, never()).insert(any(UserTerm.class));
     }
 
     @Test
@@ -415,10 +394,10 @@ class GlossaryServiceTest {
     void extract_ownedChunkId_kept() {
         String newTerm = nextTerm();
         org.mockito.Mockito.doReturn(List.of(recordOf(7L))).when(recordMapper).selectList(any());
-        org.mockito.Mockito.doReturn(List.of(Chunk.builder().id(5L).recordId(7L).userId(USER_ID).segment("语料").content("语料").build())).when(chunkMapper).selectList(any());
+        org.mockito.Mockito.doReturn(List.of(Chunk.builder().id(5L).recordId(7L).userId(USER_ID).contentVersion(1L).segment("语料").content("语料").build())).when(chunkMapper).selectList(any());
         org.mockito.Mockito.doReturn(RecordProcessorProto.ExtractTermsReply.newBuilder()
                 .addCandidates(candidate(newTerm, "new", 5L)).build()).when(aiGrpcClient).extractTerms(eq(USER_ID), any());
-        org.mockito.Mockito.doReturn(Chunk.builder().id(5L).recordId(7L).userId(USER_ID).build()).when(chunkMapper).selectById(5L);
+        when(termMapper.isReadableSource(USER_ID, 7L, 5L, 1L)).thenReturn(true);
 
         glossaryService.extractForUser(USER_ID);
 
@@ -426,15 +405,15 @@ class GlossaryServiceTest {
         verify(termMapper).insert(captor.capture());
         assertEquals(5L, captor.getValue().getSourceChunkId());
         assertEquals(7L, captor.getValue().getSourceRecordId());
+        assertEquals(1L, captor.getValue().getSourceContentVersion());
     }
 
     @Test
     @DisplayName("佐证校验：evidence 通道的外来 chunk 不覆盖已有正确值")
     void evidence_foreignChunk_doesNotOverwrite() {
         String evidTerm = nextTerm();
-        UUID otherUser = UUID.randomUUID();
         org.mockito.Mockito.doReturn(List.of(recordOf(7L))).when(recordMapper).selectList(any());
-        org.mockito.Mockito.doReturn(List.of(Chunk.builder().id(5L).recordId(7L).userId(USER_ID).segment("语料").content("语料").build())).when(chunkMapper).selectList(any());
+        org.mockito.Mockito.doReturn(List.of(Chunk.builder().id(5L).recordId(7L).userId(USER_ID).contentVersion(1L).segment("语料").content("语料").build())).when(chunkMapper).selectList(any());
         org.mockito.Mockito.doReturn(RecordProcessorProto.ExtractTermsReply.newBuilder()
                 .addCandidates(candidate(evidTerm, "evidence", 99L)).build()).when(aiGrpcClient).extractTerms(eq(USER_ID), any());
         UserTerm existing = term(40, evidTerm, "pending", 0, null);
@@ -442,8 +421,6 @@ class GlossaryServiceTest {
         existing.setSourceRecordId(7L);
         org.mockito.Mockito.doReturn(List.of(existing)).when(termMapper).selectByUser(USER_ID);
         org.mockito.Mockito.doReturn(existing).when(termMapper).selectOne(any());
-        // 99 号 chunk 归别人
-        org.mockito.Mockito.doReturn(Chunk.builder().id(99L).recordId(888L).userId(otherUser).build()).when(chunkMapper).selectById(99L);
 
         glossaryService.extractForUser(USER_ID);
 
@@ -456,50 +433,9 @@ class GlossaryServiceTest {
     // ==================== 月度维护 ====================
 
     @Test
-    @DisplayName("月度漂移审计：confirmed 词近 30 天语料零命中 → 打回 pending（漂移最多活一个月）")
-    void monthlyAudit_driftedTermBackToPending() {
-        UserTerm alive = term(1, "论文", "confirmed", 0, null);
-        UserTerm drifted = term(2, "游戏", "confirmed", 0, null);
-        org.mockito.Mockito.doReturn(List.of(alive, drifted)).when(termMapper).selectConfirmedTop(eq(USER_ID), anyInt());
-        org.mockito.Mockito.doReturn(List.of(recordOf(7L))).when(recordMapper).selectList(any());
-        org.mockito.Mockito.doReturn(List.of(Chunk.builder() .id(5L).userId(USER_ID).segment("论文又改了一遍").content("论文语料").build())).when(chunkMapper).selectList(any());
-
+    void monthlyMaintenanceDoesNotDemoteOrMergeConfirmedTerms() {
         glossaryService.monthlyMaintenance(USER_ID);
-
-        ArgumentCaptor<UserTerm> captor = ArgumentCaptor.forClass(UserTerm.class);
-        verify(termMapper).updateById(captor.capture());
-        assertEquals(2L, captor.getValue().getId());
-        assertEquals("pending", captor.getValue().getStatus());
-    }
-
-    @Test
-    @DisplayName("月度合并：互为包含的 confirmed 词对 → 短词打回 pending 附合并建议")
-    void monthlyAudit_mergeSuggestionForContainedTerm() {
-        // "个人词典系统" 完整包含 "词典系统"（真正连续子串关系）
-        UserTerm longTerm = term(1, "个人词典系统", "confirmed", 0, null);
-        UserTerm shortTerm = term(2, "词典系统", "confirmed", 0, null);
-        org.mockito.Mockito.doReturn(List.of(longTerm, shortTerm)).when(termMapper).selectConfirmedTop(eq(USER_ID), anyInt());
-        // 语料两个词都出现：都不算漂移，只触发合并建议
-        org.mockito.Mockito.doReturn(List.of(recordOf(7L))).when(recordMapper).selectList(any());
-        org.mockito.Mockito.doReturn(List.of(Chunk.builder() .id(5L).userId(USER_ID).segment("今天在写个人词典系统， aka 词典系统").content("").build())).when(chunkMapper).selectList(any());
-
-        glossaryService.monthlyMaintenance(USER_ID);
-
-        ArgumentCaptor<UserTerm> captor = ArgumentCaptor.forClass(UserTerm.class);
-        verify(termMapper).updateById(captor.capture());
-        assertEquals(shortTerm.getId(), captor.getValue().getId());
-        assertEquals("pending", captor.getValue().getStatus());
-        // fix-batch C7：合并建议不再追加进 description（描述保持用户原文），
-        // 目标词预填进 aliases（确认时经 newAliases 通道并入）
-        assertFalse(captor.getValue().getDescription().contains("合并建议"));
-        assertTrue(captor.getValue().getAliases().contains(longTerm.getTerm()));
-    }
-
-    @Test
-    @DisplayName("月度维护失败：异常吞掉不上抛（不影响月度画像主流程）")
-    void monthlyMaintenance_neverThrows() {
-        org.mockito.Mockito.doThrow(new RuntimeException("db down")).when(termMapper).selectConfirmedTop(eq(USER_ID), anyInt());
-        org.junit.jupiter.api.Assertions.assertDoesNotThrow(() -> glossaryService.monthlyMaintenance(USER_ID));
+        verify(termMapper, never()).updateById(any(UserTerm.class));
     }
 
     // ==================== 工具方法 ====================

@@ -58,6 +58,8 @@ public class GlossaryGroupVO {
 
         @Schema(description = "状态", example = "confirmed", allowableValues = {"pending", "confirmed", "dismissed"})
         private String status;
+        private String origin;
+        private Long version;
 
         @Schema(description = "提问命中数", example = "3")
         private Integer queryHitCount;

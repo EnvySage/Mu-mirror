@@ -93,6 +93,7 @@ final class GlossaryEntries {
                 .aliases(owner.normalizeAliases(dto.getAliases()))
                 .description(dto.getDescription().trim())
                 .status("confirmed") // 手动新增 = 用户亲口教，直接生效（5c）
+                .origin("manual")
                 .queryHitCount(0)
                 .contentHitCount(0)
                 .lastConfirmedAt(OffsetDateTime.now(owner.ZONE))
@@ -103,7 +104,6 @@ final class GlossaryEntries {
         if (owner.achievementActivity != null)
             owner.achievementActivity.glossaryEdited(userId, entity.getId(),
                     entity.getAliases() != null && !entity.getAliases().isEmpty(), !entity.getDescription().isBlank());
-        owner.invalidateCache(userId);
         owner.log.info("词条手动新增（confirmed），用户: {}, 词: {}", userId, term);
         return owner.toVO(entity, null);
     }
@@ -111,6 +111,7 @@ final class GlossaryEntries {
 
     @Transactional
     public UserTermVO update(Long id, GlossaryUpdateDTO dto, UUID userId) {
+        owner.termMapper.lockOwnedId(userId, id);
         UserTerm entity = owner.requireOwned(id, userId);
         var previousAliases = entity.getAliases() == null ? List.<String>of() : List.copyOf(entity.getAliases());
         String previousDescription = entity.getDescription();
@@ -130,22 +131,24 @@ final class GlossaryEntries {
         if ("confirmed".equals(entity.getStatus())) {
             entity.setLastConfirmedAt(OffsetDateTime.now(owner.ZONE));
         }
+        if ("legacy_unknown".equals(entity.getOrigin())
+                || (entity.getSourceRecordId() == null && entity.getSourceChunkId() == null)) entity.setOrigin("manual");
         entity.setUpdatedAt(OffsetDateTime.now(owner.ZONE));
+        owner.termMapper.authorizeUserEdit();
         owner.termMapper.updateById(entity);
         if (owner.achievementActivity != null)
             owner.achievementActivity.glossaryEdited(userId, id,
                     !java.util.Objects.equals(previousAliases, entity.getAliases()),
                     !java.util.Objects.equals(previousDescription, entity.getDescription()));
-        owner.invalidateCache(userId);
         return owner.toVO(entity, null);
     }
 
 
     @Transactional
     public void delete(Long id, UUID userId) {
+        owner.termMapper.lockOwnedId(userId, id);
         UserTerm entity = owner.requireOwned(id, userId);
         owner.termMapper.deleteById(entity.getId());
-        owner.invalidateCache(userId);
         owner.log.info("词条已删除，ID: {}, 词: {}, 用户: {}", id, entity.getTerm(), userId);
     }
 
@@ -155,6 +158,7 @@ final class GlossaryEntries {
 
     @Transactional
     public UserTermVO confirm(Long id, UUID userId, String newDescription, List<String> newAliases) {
+        owner.termMapper.lockOwnedId(userId, id);
         UserTerm entity = owner.requireOwned(id, userId);
         var previousAliases = entity.getAliases() == null ? List.<String>of() : List.copyOf(entity.getAliases());
         String previousDescription = entity.getDescription();
@@ -172,6 +176,15 @@ final class GlossaryEntries {
             entity.setAliases(new ArrayList<>(merged));
         }
         entity.setStatus("confirmed");
+        if ((entity.getSourceRecordId() != null || entity.getSourceChunkId() != null)
+                && (entity.getSourceRecordId() == null || entity.getSourceChunkId() == null
+                || entity.getSourceContentVersion() == null
+                || !owner.termMapper.isReadableSource(userId, entity.getSourceRecordId(), entity.getSourceChunkId(),
+                entity.getSourceContentVersion()))) {
+            throw new BusinessException(409, "词条来源已无法使用，请用手动添加重新说明");
+        }
+        if (entity.getSourceChunkId() != null) entity.setOrigin("diary");
+        else if (newDescription != null && !newDescription.isBlank()) entity.setOrigin("manual");
         entity.setLastConfirmedAt(OffsetDateTime.now(owner.ZONE));
         entity.setUpdatedAt(OffsetDateTime.now(owner.ZONE));
         owner.termMapper.updateById(entity);
@@ -179,7 +192,6 @@ final class GlossaryEntries {
             owner.achievementActivity.glossaryEdited(userId, id,
                     !java.util.Objects.equals(previousAliases, entity.getAliases()),
                     !java.util.Objects.equals(previousDescription, entity.getDescription()));
-        owner.invalidateCache(userId);
         owner.log.info("词条已确认（{} → confirmed），ID: {}, 词: {}, 用户: {}", from, id, entity.getTerm(), userId);
         return owner.toVO(entity, null);
     }
@@ -187,6 +199,7 @@ final class GlossaryEntries {
 
     @Transactional
     public UserTermVO dismiss(Long id, UUID userId) {
+        owner.termMapper.lockOwnedId(userId, id);
         UserTerm entity = owner.requireOwned(id, userId);
         if ("dismissed".equals(owner.statusOf(entity.getStatus()))) {
             throw new BusinessException(ResultCode.PARAM_ERROR, "词条已是 dismissed 状态");
@@ -194,8 +207,8 @@ final class GlossaryEntries {
         // dismissed 不删行（#1：30 天后可重新浮现），沉底
         entity.setStatus("dismissed");
         entity.setUpdatedAt(OffsetDateTime.now(owner.ZONE));
+        owner.termMapper.authorizeUserEdit();
         owner.termMapper.updateById(entity);
-        owner.invalidateCache(userId);
         owner.log.info("词条已忽略（{} → dismissed），ID: {}, 词: {}, 用户: {}", owner.statusOf(entity.getStatus()), id, entity.getTerm(), userId);
         return owner.toVO(entity, null);
     }

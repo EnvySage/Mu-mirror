@@ -20,6 +20,20 @@ import java.util.UUID;
  */
 @Mapper
 public interface UserTermMapper extends BaseMapper<UserTerm> {
+    @Select("SELECT set_config('mirror.glossary_user_write','on',true)")
+    String authorizeUserEdit();
+
+    @Select("SELECT id FROM user_terms WHERE user_id=#{userId}::uuid AND id=#{id} FOR UPDATE")
+    Long lockOwnedId(@Param("userId") UUID userId, @Param("id") long id);
+
+    @Select("""
+            SELECT EXISTS (SELECT 1 FROM mirror_ai.record_chunks c
+                JOIN chunks src ON src.id=c.chunk_id AND src.user_id=c.user_id
+                WHERE c.user_id=#{userId}::uuid AND c.record_id=#{recordId} AND c.chunk_id=#{chunkId}
+                  AND src.content_version=#{version})
+            """)
+    boolean isReadableSource(@Param("userId") UUID userId, @Param("recordId") long recordId,
+                             @Param("chunkId") long chunkId, @Param("version") long version);
 
     /**
      * confirmed 词条按 query_hit_count 倒序（注入 top N 用；N=30 上限在 SQL 截断）
@@ -28,6 +42,7 @@ public interface UserTermMapper extends BaseMapper<UserTerm> {
         return selectList(new LambdaQueryWrapper<UserTerm>()
                 .eq(UserTerm::getUserId, userId)
                 .eq(UserTerm::getStatus, "confirmed")
+                .inSql(UserTerm::getId, "SELECT id FROM mirror_ai.glossary_terms")
                 .orderByDesc(UserTerm::getQueryHitCount)
                 .orderByDesc(UserTerm::getLastConfirmedAt)
                 .last("LIMIT " + limit));

@@ -4,10 +4,21 @@ import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Update;
 import org.apache.ibatis.annotations.Insert;
+import org.apache.ibatis.annotations.Select;
+import java.util.UUID;
 import org.xianshen.mumirrorb.pojo.DO.GrowthAxis;
 
 @Mapper
 public interface GrowthAxisMapper extends BaseMapper<GrowthAxis> {
+    @Select("SELECT growth_axes_configured FROM users WHERE id=#{userId}")
+    Boolean setupState(@Param("userId") UUID userId);
+
+    @Select("SELECT growth_axes_configured FROM users WHERE id=#{userId} FOR UPDATE")
+    Boolean lockSetup(@Param("userId") UUID userId);
+
+    @Update("UPDATE users SET growth_axes_configured=TRUE WHERE id=#{userId}")
+    int confirmSetup(@Param("userId") UUID userId);
+
     @Insert("""
         INSERT INTO growth_axes(user_id,dimension_id,name,description,definition_version,updated_at)
         VALUES(#{axis.userId},#{axis.dimensionId},#{axis.name},#{axis.description},#{axis.definitionVersion},#{axis.updatedAt})

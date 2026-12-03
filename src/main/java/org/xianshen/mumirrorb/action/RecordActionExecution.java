@@ -48,9 +48,14 @@ final class RecordActionExecution {
         RecordDraftDTO draft = owner.json.convertValue(payload.path("recordDraft"), RecordDraftDTO.class);
         owner.validateDraftShape(payload.path("recordDraft"));
         owner.validateDraft(draft);
-        if ("AI_ASSISTED".equals(draft.getMode()) && !draft.getGrowthSuggestions().isEmpty() && owner.growthService != null
-                && owner.growthService.axesVersion(action.getUserId()) != draft.getAxesVersion())
-            throw new BusinessException(409, "成长维度已变化，请重新准备审核卡");
+        if ("AI_ASSISTED".equals(draft.getMode()) && !draft.getGrowthSuggestions().isEmpty()) {
+            if (owner.growthService == null || !owner.growthService.axesConfigured(action.getUserId())) {
+                draft.setGrowthSuggestions(List.of());
+                draft.setAxesVersion(0);
+            } else if (owner.growthService.axesVersion(action.getUserId()) != draft.getAxesVersion()) {
+                throw new BusinessException(409, "成长维度已变化，请重新准备审核卡");
+            }
+        }
         owner.normalizeSingleFinalContent(draft);
         Long sourceId = "record.organize".equals(action.getKind()) ? draft.getSourceRecordId() : null;
         Long correctionOfId = payload.path("correctionOfRecordId").isIntegralNumber()
