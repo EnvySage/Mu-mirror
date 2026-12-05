@@ -169,6 +169,29 @@ class DisciplineDatabaseTest {
         assertEquals(1, discipline.day(user, FIRST.toString()).completed());
     }
 
+    @Test void summarizesMonthCompletionAcrossStoredSkippedAndUnarchivedDays() {
+        var daily = create("运动一小时", DisciplineService.Repeat.DAILY);
+        var once = create("整理桌面", DisciplineService.Repeat.ONCE);
+        tx.execute(s -> discipline.complete(user, FIRST, daily.id(), true, daily.version()));
+        tx.execute(s -> discipline.change(user, FIRST, once.id(),
+                new DisciplineService.Change(DisciplineService.Scope.TODAY, DisciplineService.Operation.REMOVE,
+                        null, once.version(), false)));
+        clock.set(OffsetDateTime.parse("2026-12-03T10:00:00+08:00"));
+        var secondDay = discipline.day(user, "today");
+        var extraOnce = tx.execute(s -> discipline.create(user,
+                new DisciplineService.Create("阅读", DisciplineService.Repeat.ONCE, LocalDate.parse("2026-12-03"))));
+        tx.execute(s -> discipline.complete(user, LocalDate.parse("2026-12-03"),
+                secondDay.items().get(0).id(), true, secondDay.items().get(0).version()));
+        clock.set(OffsetDateTime.parse("2026-12-04T10:00:00+08:00"));
+        var brief = discipline.brief(user, "2026-12-01", "2026-12-31");
+        assertEquals(3, brief.days().size());
+        assertEquals(new DisciplineService.DaySummary(LocalDate.parse("2026-12-02"), 1, 1), brief.days().get(0));
+        assertEquals(new DisciplineService.DaySummary(LocalDate.parse("2026-12-03"), 1, 2), brief.days().get(1));
+        assertEquals(new DisciplineService.DaySummary(LocalDate.parse("2026-12-04"), 0, 1), brief.days().get(2));
+        assertTrue(discipline.brief(user, "2027-01-01", "2027-01-31").days().isEmpty());
+        assertNotNull(extraOnce);
+    }
+
     private DisciplineService.Item create(String title, DisciplineService.Repeat repeat) {
         return tx.execute(s -> discipline.create(user, new DisciplineService.Create(title, repeat, FIRST)));
     }

@@ -23,6 +23,13 @@ public class DisciplineController {
         return R.ok(discipline.day(owner(auth), date));
     }
 
+    @GetMapping("/brief")
+    public R<DisciplineService.Brief> brief(Authentication auth,
+                                            @RequestParam(required = false) String start,
+                                            @RequestParam(required = false) String end) {
+        return R.ok(discipline.brief(owner(auth), start, end));
+    }
+
     @PostMapping("/items")
     public R<DisciplineService.Item> create(Authentication auth, @RequestBody DisciplineService.Create request) {
         return R.ok(discipline.create(owner(auth), request));

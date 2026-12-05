@@ -9,6 +9,7 @@ import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeParseException;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
@@ -36,6 +37,17 @@ public class DisciplineService {
         if (date.isAfter(today)) throw new BusinessException(400, "不能查看未来的自律清单");
         var items = store.items(user, date, null).stream().filter(item -> !item.skipped()).toList();
         return new Day(date, today, date.equals(today), items.stream().filter(Item::completed).count(), items.size(), items);
+    }
+
+    public Brief brief(UUID user, String requestedStart, String requestedEnd) {
+        LocalDate today = today(clock.get());
+        LocalDate end = requestedEnd == null || requestedEnd.isBlank() ? today : parseDate(requestedEnd);
+        LocalDate start = requestedStart == null || requestedStart.isBlank() ? end.minusDays(29) : parseDate(requestedStart);
+        long length = ChronoUnit.DAYS.between(start, end);
+        if (length < 0 || length >= 366) throw new BusinessException(400, "日期范围无效或过长");
+        LocalDate cappedEnd = end.isAfter(today) ? today : end;
+        List<DaySummary> days = start.isAfter(cappedEnd) ? List.of() : store.summaries(user, start, cappedEnd);
+        return new Brief(start, end, today, days);
     }
 
     @Transactional
@@ -167,6 +179,8 @@ public class DisciplineService {
     public record Change(Scope scope, Operation operation, String title, Long expectedVersion, Boolean confirmReset) {}
     public record Completion(Boolean completed, Long expectedVersion) {}
     public record Day(LocalDate date, LocalDate today, boolean editable, long completed, int total, List<Item> items) {}
+    public record DaySummary(LocalDate date, long completed, int total) {}
+    public record Brief(LocalDate start, LocalDate end, LocalDate today, List<DaySummary> days) {}
     public record Item(UUID id, String title, Repeat repeat, boolean completed, OffsetDateTime completedAt,
                        boolean skipped, long version) {}
 }

@@ -50,4 +50,20 @@ class DisciplineControllerTest {
                     .contentType("application/json").content("{\"completed\":true,\"expectedVersion\":2}"))
                 .andExpect(status().isNotFound());
     }
+
+    @Test void returnsAuthenticatedBriefAndRejectsInvalidRanges() throws Exception {
+        var summary = new DisciplineService.DaySummary(TODAY, 1, 2);
+        when(service.brief(OWNER, "2026-12-01", "2026-12-31"))
+                .thenReturn(new DisciplineService.Brief(LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 31),
+                        TODAY, List.of(summary)));
+        mvc.perform(get("/discipline/brief").param("start", "2026-12-01").param("end", "2026-12-31").principal(identity))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.days[0].completed").value(1))
+                .andExpect(jsonPath("$.data.days[0].total").value(2));
+        mvc.perform(get("/discipline/brief")).andExpect(status().isUnauthorized());
+        when(service.brief(OWNER, "2026-12-31", "2026-12-01"))
+                .thenThrow(new BusinessException(400, "日期范围无效或过长"));
+        mvc.perform(get("/discipline/brief").param("start", "2026-12-31").param("end", "2026-12-01").principal(identity))
+                .andExpect(status().isBadRequest());
+    }
 }

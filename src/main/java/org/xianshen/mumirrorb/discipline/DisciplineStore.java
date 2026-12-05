@@ -10,6 +10,7 @@ import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.UUID;
 
+import static org.xianshen.mumirrorb.discipline.DisciplineService.DaySummary;
 import static org.xianshen.mumirrorb.discipline.DisciplineService.Item;
 import static org.xianshen.mumirrorb.discipline.DisciplineService.Repeat;
 
@@ -122,6 +123,43 @@ public class DisciplineStore {
                     """, lastDay, user, version.task(), version.validFrom());
         }
         return more;
+    }
+
+    List<DaySummary> summaries(UUID user, LocalDate first, LocalDate last) {
+        return db.query("""
+                WITH dates AS (
+                    SELECT d::date AS day
+                    FROM generate_series(?::date::timestamp, ?::date::timestamp, interval '1 day') d
+                ),
+                stored AS (
+                    SELECT d.business_date AS day, d.task_id, d.completed, d.skipped
+                    FROM discipline_day_items d
+                    WHERE d.user_id = ? AND d.business_date BETWEEN ? AND ?
+                ),
+                effective AS (
+                    SELECT s.day, s.completed
+                    FROM stored s
+                    WHERE NOT s.skipped
+                    UNION ALL
+                    SELECT dt.day, FALSE AS completed
+                    FROM dates dt
+                    JOIN discipline_daily_versions p
+                      ON p.user_id = ? AND daterange(p.valid_from, p.valid_until) @> dt.day
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM stored s
+                        WHERE s.day = dt.day AND s.task_id = p.task_id
+                    )
+                )
+                SELECT day,
+                       count(*) FILTER (WHERE completed) AS completed,
+                       count(*) AS total
+                FROM effective
+                GROUP BY day
+                HAVING count(*) > 0
+                ORDER BY day
+                """, (rs, n) -> new DaySummary(rs.getObject("day", LocalDate.class),
+                rs.getLong("completed"), rs.getInt("total")),
+                first, last, user, first, last, user);
     }
 
     private record ArchiveVersion(UUID task, LocalDate validFrom, String title, LocalDate firstDay, LocalDate endDay) {}
