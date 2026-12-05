@@ -45,6 +45,7 @@ public class VaultItemVO {
 
     @Schema(description = "分类（contentType 口径）", example = "learning")
     private String category;
+    private Boolean paymentReceipt;
 
     @Schema(description = "描述（用户提示 / LLM 命名）", example = "RAG 方向毕设开题报告")
     private String description;

@@ -88,6 +88,26 @@ class VaultServiceTest {
     // ==================== magic bytes 白名单 ====================
 
     @Test
+    void paymentReceiptUploadsPersistTheirClassification() throws Exception {
+        byte[] png = java.util.Base64.getDecoder().decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9lQAAAAASUVORK5CYII=");
+        var uploaded = vaultService.upload(USER_ID,
+                new MockMultipartFile("file", "receipt.png", "image/png", png), "支付截图", true);
+        assertEquals("image", uploaded.getKind());
+        assertEquals(Boolean.TRUE, uploaded.getPaymentReceipt());
+        var saved = ArgumentCaptor.forClass(VaultItem.class);
+        verify(itemMapper).insert(saved.capture());
+        assertEquals(Boolean.TRUE, saved.getValue().getPaymentReceipt());
+    }
+
+    @Test
+    void nonImageCannotBeUploadedAsPaymentReceipt() {
+        var text = new MockMultipartFile("file", "notes.txt", "text/plain",
+                "an ordinary note".getBytes(StandardCharsets.UTF_8));
+        assertThrows(BusinessException.class, () -> vaultService.upload(USER_ID, text, null, true));
+    }
+
+    @Test
     @DisplayName("PDF magic bytes 放行")
     void detect_pdf() {
         byte[] pdf = "%PDF-1.4 fake pdf body".getBytes(StandardCharsets.UTF_8);

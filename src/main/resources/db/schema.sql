@@ -240,6 +240,7 @@ CREATE TABLE IF NOT EXISTS vault_items (
     size_bytes BIGINT NOT NULL,
     mime VARCHAR(100) NOT NULL,              -- magic bytes 校验后的真实 mime
     sha256 VARCHAR(64),                      -- 同用户同内容去重
+    payment_receipt BOOLEAN NOT NULL DEFAULT FALSE,
     category VARCHAR(20),                    -- 复用 contentType 枚举
     description VARCHAR(500),                -- 用户一句话提示 / LLM 自动命名（三层渐进）
     digest_status VARCHAR(20) NOT NULL DEFAULT 'pending',

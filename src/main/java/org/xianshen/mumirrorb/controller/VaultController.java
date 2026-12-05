@@ -70,9 +70,10 @@ public class VaultController {
             @Parameter(description = "文件本体", required = true)
             @RequestParam("file") MultipartFile file,
             @Parameter(description = "一句话描述（可空）", example = "开题报告")
-            @RequestParam(value = "description", required = false) String description) throws java.io.IOException {
+            @RequestParam(value = "description", required = false) String description,
+            @RequestParam(value = "paymentReceipt", defaultValue = "false") boolean paymentReceipt) throws java.io.IOException {
         UUID userId = getCurrentUserId();
-        return R.ok("上传成功", vaultService.upload(userId, file, description));
+        return R.ok("上传成功", vaultService.upload(userId, file, description, paymentReceipt));
     }
 
     @Operation(
@@ -155,7 +156,7 @@ public class VaultController {
                     + "幂等：重复确认返回当前状态。"
     )
     @ApiResponses(value = {
-            @ApiResponse(responseCode = "202", description = "确认已受理（异步 embed；data=最新文件卡）"),
+            @ApiResponse(responseCode = "202", description = "返回最新文件卡，digestStatus 表示当前检索状态"),
             @ApiResponse(responseCode = "404", description = "资产不存在（含非本人）"),
             @ApiResponse(responseCode = "401", description = "未登录")
     })
@@ -168,9 +169,10 @@ public class VaultController {
         String key = body == null ? null : body.get("key");
         String description = body == null ? null : body.get("description");
         String category = body == null ? null : body.get("category");
-        VaultItemVO vo = vaultService.confirm(userId, id, key, description, category);
-        // 202 语义：key chunk/全文 embed 异步进行，回执立即返回（toast「已可检索」由 F 侧渲染）
-        return org.springframework.http.ResponseEntity.accepted().body(R.ok("确认成功，正在建立检索索引", vo));
+        Boolean paymentReceipt = body == null || !body.containsKey("paymentReceipt") ? null : Boolean.valueOf(body.get("paymentReceipt"));
+        VaultItemVO vo = vaultService.confirm(userId, id, key, description, category, paymentReceipt);
+        String message = "confirmed".equals(vo.getDigestStatus()) ? "已可检索" : "资料已保存，暂未完成检索索引";
+        return org.springframework.http.ResponseEntity.accepted().body(R.ok(message, vo));
     }
 
     /**
@@ -195,7 +197,8 @@ public class VaultController {
         UUID userId = getCurrentUserId();
         String description = body.get("description");
         String category = body.get("category");
-        return R.ok("已更新", vaultService.update(userId, id, description, category));
+        Boolean paymentReceipt = body == null || !body.containsKey("paymentReceipt") ? null : Boolean.valueOf(body.get("paymentReceipt"));
+        return R.ok("已更新", vaultService.update(userId, id, description, category, paymentReceipt));
     }
 
     @Operation(

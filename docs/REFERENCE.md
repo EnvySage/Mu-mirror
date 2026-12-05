@@ -1,5 +1,9 @@
 # Mu-mirror-B 参考：API、配置与测试
 
+## 支付凭证与资产检索（V26）
+
+资产上传可带 multipart 字段 `paymentReceipt=true`，图片也可在 `PUT /vault/{id}` 或 `POST /vault/{id}/confirm` 中修改该布尔标记。资产响应返回 `paymentReceipt`，前端据此分组。标记与原文件、日记分类及确认状态独立。已有库先执行 V26，脚本只在首次加列时回填有明确来源的历史凭证。确认接口返回的 `digestStatus` 决定可检索性，`extracted` 表示文件已保管且确认仍可重试。
+
 ## 今日自律（V25）
 
 以下路径使用 `/api` 前缀和当前登录身份。业务日期为北京时间。
@@ -7,6 +11,7 @@
 | 方法与路径 | 参数与结果 |
 | --- | --- |
 | `GET /discipline/days/{date}` | `today` 或 ISO 日历日期。返回 `date`、当前日 `today`、`editable`、`completed`、`total` 和 `items`。超过当前日返回 400。无任务返回空清单。 |
+| `GET /discipline/brief` | 查询 `start` 和 `end`（缺省为最近 30 天），返回范围内每天的 `date`、`completed`、`total`（仅含 `total > 0` 的日期，上限裁齐至北京时间今天，未来区间返回空列表）。 |
 | `POST /discipline/items` | `title` 为单行，最多 120 字，`repeat` 为 `DAILY` 或 `ONCE`。页面同时传入选中日 `date` 以防跨日提交。省略日期时使用写入锁后的当前日。 |
 | `PATCH /discipline/days/{date}/items/{itemId}` | `scope` 为 `TODAY` 或 `FUTURE`，`operation` 为 `RENAME` 或 `REMOVE`。传 `expectedVersion`，更名时传 `title`。已勾选的当天任务改名须传 `confirmReset: true`。 |
 | `PUT /discipline/days/{date}/items/{itemId}/completion` | 传 `completed` 和 `expectedVersion`。已处于请求目标状态时，重复提交可返回当前结果。版本冲突和跨日操作返回 409，账号无权访问的任务返回 404。 |

@@ -19,7 +19,11 @@ public interface VaultService {
      *
      * @return 落库后的资产 VO（digest 异步启动，状态 pending→done/skipped/failed）
      */
-    VaultItemVO upload(UUID userId, MultipartFile file, String description) throws java.io.IOException;
+    default VaultItemVO upload(UUID userId, MultipartFile file, String description) throws java.io.IOException {
+        return upload(userId, file, description, false);
+    }
+
+    VaultItemVO upload(UUID userId, MultipartFile file, String description, boolean paymentReceipt) throws java.io.IOException;
 
     /**
      * 资产列表（我的资产页，时间倒序；含配额）
@@ -48,7 +52,11 @@ public interface VaultService {
     /**
      * 用户补正：改描述 / 重命名（三层 key 第 3 层）
      */
-    VaultItemVO update(UUID userId, Long itemId, String description, String category);
+    default VaultItemVO update(UUID userId, Long itemId, String description, String category) {
+        return update(userId, itemId, description, category, null);
+    }
+
+    VaultItemVO update(UUID userId, Long itemId, String description, String category, Boolean paymentReceipt);
 
     /**
      * 确认消化（fix-batch B7，toolcalling-vault-design.md §3.3b 确认门禁）：
@@ -62,7 +70,11 @@ public interface VaultService {
      * @param description 描述（可空=清空）
      * @param category    分类（可空=保持）
      */
-    VaultItemVO confirm(UUID userId, Long itemId, String key, String description, String category);
+    default VaultItemVO confirm(UUID userId, Long itemId, String key, String description, String category) {
+        return confirm(userId, itemId, key, description, category, null);
+    }
+
+    VaultItemVO confirm(UUID userId, Long itemId, String key, String description, String category, Boolean paymentReceipt);
 
     /**
      * 三层漏斗检索（find_item 工具 + 资产页搜索共用）

@@ -62,6 +62,7 @@ public class VaultItem {
     /** 分类（复用 contentType 8 类口径：learning/work/todo...） */
     @Schema(description = "分类", example = "learning")
     private String category;
+    private Boolean paymentReceipt;
 
     /** 一句话描述（用户提示 / LLM 自动命名，三层渐进 key） */
     @Schema(description = "描述", example = "RAG 方向毕设开题报告")

@@ -74,7 +74,7 @@ public class VaultServiceImpl implements VaultService {
 
     @Override
     @Transactional
-    public VaultItemVO upload(UUID userId, MultipartFile file, String description) throws IOException {
+    public VaultItemVO upload(UUID userId, MultipartFile file, String description, boolean paymentReceipt) throws IOException {
         if (file == null || file.isEmpty()) {
             throw new BusinessException(ResultCode.PARAM_ERROR, "文件为空");
         }
@@ -96,6 +96,7 @@ public class VaultServiceImpl implements VaultService {
         if (mime == null) {
             throw new BusinessException(ResultCode.PARAM_ERROR, "不支持的文件类型（白名单外或类型不明）");
         }
+        validatePaymentReceipt(mime, paymentReceipt);
         // 4. original_name 清洗（路径符号/控制字符/255 截断）
         String originalName = sanitizeName(file.getOriginalFilename());
         // 5. SHA-256 去重（同用户同内容拒绝；uq_vault_sha 唯一索引兜底）
@@ -120,6 +121,7 @@ public class VaultServiceImpl implements VaultService {
                 .mime(mime)
                 .sha256(sha256)
                 .category(guessCategory(mime))
+                .paymentReceipt(paymentReceipt)
                 .description(firstNonBlank(description, metaHint))
                 .digestStatus("pending")
                 .createdAt(OffsetDateTime.now(ZONE))
@@ -380,8 +382,9 @@ public class VaultServiceImpl implements VaultService {
      */
     @Override
     @Transactional
-    public VaultItemVO update(UUID userId, Long itemId, String description, String category) {
+    public VaultItemVO update(UUID userId, Long itemId, String description, String category, Boolean paymentReceipt) {
         VaultItem item = requireAlive(itemId, userId);
+        validatePaymentReceipt(item.getMime(), paymentReceipt);
         if (description != null) {
             if (description.length() > 500) {
                 throw new BusinessException(ResultCode.PARAM_ERROR, "描述最长 500 字");
@@ -404,7 +407,13 @@ public class VaultServiceImpl implements VaultService {
         if (category != null && !category.isBlank()) {
             wrapper.set(VaultItem::getCategory, item.getCategory());
         }
-        itemMapper.update(null, wrapper);
+        if (paymentReceipt != null) {
+            item.setPaymentReceipt(paymentReceipt);
+            wrapper.set(VaultItem::getPaymentReceipt, paymentReceipt);
+        }
+        if (description != null || (category != null && !category.isBlank()) || paymentReceipt != null) {
+            itemMapper.update(null, wrapper);
+        }
         return toVO(item, null, null);
     }
 
@@ -430,7 +439,7 @@ public class VaultServiceImpl implements VaultService {
      */
     @Override
     @Transactional
-    public VaultItemVO confirm(UUID userId, Long itemId, String key, String description, String category) {
+    public VaultItemVO confirm(UUID userId, Long itemId, String key, String description, String category, Boolean paymentReceipt) {
         VaultItem item = requireAlive(itemId, userId);
         if (key != null && key.length() > 255) {
             throw new BusinessException(ResultCode.PARAM_ERROR, "文件名（key）最长 255 字");
@@ -438,8 +447,21 @@ public class VaultServiceImpl implements VaultService {
         if (description != null && description.length() > 500) {
             throw new BusinessException(ResultCode.PARAM_ERROR, "描述最长 500 字");
         }
+        validatePaymentReceipt(item.getMime(), paymentReceipt);
+        if (paymentReceipt != null) {
+            itemMapper.update(null, new LambdaUpdateWrapper<VaultItem>()
+                    .eq(VaultItem::getId, itemId).eq(VaultItem::getUserId, userId)
+                    .isNull(VaultItem::getDeletedAt).set(VaultItem::getPaymentReceipt, paymentReceipt));
+            item.setPaymentReceipt(paymentReceipt);
+        }
         VaultItem confirmed = digestService.confirmDigest(item, key, description, category);
         return toVO(confirmed, null, null);
+    }
+
+    private static void validatePaymentReceipt(String mime, Boolean paymentReceipt) {
+        if (Boolean.TRUE.equals(paymentReceipt) && (mime == null || !mime.startsWith("image/"))) {
+            throw new BusinessException(ResultCode.PARAM_ERROR, "支付凭证须为图片");
+        }
     }
 
     // ==================== 内部工具 ====================
@@ -644,6 +666,7 @@ public class VaultServiceImpl implements VaultService {
                 .fileType(fileTypeOf(item.getMime()))
                 .kind(kindOf(item.getMime()))
                 .category(item.getCategory())
+                .paymentReceipt(item.getPaymentReceipt())
                 .description(item.getDescription())
                 .digestStatus(item.getDigestStatus())
                 .quotaUsedBytes(quotaUsed)
