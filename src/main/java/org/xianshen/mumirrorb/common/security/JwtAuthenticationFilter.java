@@ -53,6 +53,12 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 request.setAttribute("userId", userId);
                 request.setAttribute("username", username);
 
+                String refreshed = jwtUtils.refreshIfNeeded(token);
+                if (refreshed != null) {
+                    response.setHeader("X-Mirror-Token", refreshed);
+                    response.setHeader("X-Mirror-Token-Expires-In", Long.toString(jwtUtils.getExpirationSeconds()));
+                }
+
                 filterChain.doFilter(request, response);
             } else {
                 // Token 过期或无效，直接返回 401（不走到匿名用户）

@@ -96,6 +96,7 @@ mybatis-plus:
 jwt:
   header: Authorization
   prefix: "Bearer "
+  renew-before-ms: ${JWT_RENEW_BEFORE_MS:43200000}
 
 # SpringDoc 配置
 springdoc:
