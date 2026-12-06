@@ -15,6 +15,8 @@ public final class DiaryImageTokens {
     private static final Pattern MARKDOWN = Pattern.compile(
             "(?m)^ {0,3}(`{3,}|~{3,})([^\\r\\n]*)|(?<!`)(`+)(?!`)[^\\r\\n]+?\\3(?!`)|" + TOKEN);
     private static final Pattern WHITESPACE = Pattern.compile("(?U)\\s+");
+    private static final Pattern LINE_PREFIX = Pattern.compile("^ {0,3}(?:#{1,6}[ \\t]+|>[ \\t]?|[-*+][ \\t]+|\\d+[.)][ \\t]+)");
+    private static final Pattern EDGE_EMPHASIS = Pattern.compile("^(?:\\*\\*|__|\\*|_|`)+|(?:\\*\\*|__|\\*|_|`)+$");
     private static final String MAX_ID = Long.toString(Long.MAX_VALUE);
 
     private DiaryImageTokens() {}
@@ -43,6 +45,16 @@ public final class DiaryImageTokens {
         if (before == null || after == null || (ids(before).isEmpty() && ids(after).isEmpty())) return false;
         return WHITESPACE.matcher(withoutAttachments(before)).replaceAll("")
                 .equals(WHITESPACE.matcher(withoutAttachments(after)).replaceAll(""));
+    }
+
+    /** A short plain-text title for asset lists; images and block markers are not part of it. */
+    public static String titleFromContent(String content) {
+        String title = withoutImages(content == null ? "" : content).lines()
+                .map(line -> EDGE_EMPHASIS.matcher(
+                        LINE_PREFIX.matcher(line.strip()).replaceFirst("").strip()).replaceAll("").strip())
+                .filter(line -> !line.isEmpty())
+                .findFirst().orElse("日记");
+        return title.substring(0, title.offsetByCodePoints(0, Math.min(60, title.codePointCount(0, title.length()))));
     }
 
     private static List<MatchResult> attachments(String content) {

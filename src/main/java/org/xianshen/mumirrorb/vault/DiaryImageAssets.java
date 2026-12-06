@@ -10,6 +10,8 @@ import org.xianshen.mumirrorb.common.enums.ResultCode;
 import org.xianshen.mumirrorb.common.exception.BusinessException;
 
 import java.time.LocalDate;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -127,6 +129,34 @@ public class DiaryImageAssets {
                 WHERE v.user_id = :owner AND v.deleted_at IS NULL
                 """, Map.of("owner", userId), Long.class);
         return size == null ? 0 : size;
+    }
+
+    public Map<Long, RecordInfo> recordInfo(UUID userId, Collection<Long> recordIds) {
+        if (recordIds == null || recordIds.isEmpty()) {
+            return Map.of();
+        }
+        var parameters = new MapSqlParameterSource().addValue("owner", userId).addValue("ids", recordIds);
+        Map<Long, RecordInfo> result = new HashMap<>();
+        jdbc.query("""
+                SELECT r.id, (r.created_at AT TIME ZONE 'Asia/Shanghai')::date AS diary_date,
+                       title.value, r.content
+                FROM records r
+                LEFT JOIN LATERAL (
+                    SELECT c.metadata->>'title' AS value
+                    FROM chunks c WHERE c.record_id = r.id AND c.user_id = r.user_id
+                      AND nullif(btrim(c.metadata->>'title'), '') IS NOT NULL
+                    ORDER BY c.id LIMIT 1
+                ) title ON true
+                WHERE r.id IN (:ids) AND r.user_id = :owner AND r.deleted_at IS NULL AND r.source = 'user'
+                """, parameters, rs -> {
+            String title = rs.getString("value");
+            if (title == null || title.isBlank()) {
+                title = DiaryImageTokens.titleFromContent(rs.getString("content"));
+            }
+            long id = rs.getLong("id");
+            result.put(id, new RecordInfo(id, title, rs.getObject("diary_date", LocalDate.class)));
+        });
+        return result;
     }
 
     public RecordInfo recordInfo(UUID userId, long recordId) {
@@ -249,9 +279,7 @@ public class DiaryImageAssets {
     }
 
     private static String titleFromContent(String content) {
-        String title = DiaryImageTokens.withoutImages(content).lines()
-                .map(String::strip).filter(line -> !line.isEmpty()).findFirst().orElse("日记");
-        return title.substring(0, title.offsetByCodePoints(0, Math.min(60, title.codePointCount(0, title.length()))));
+        return DiaryImageTokens.titleFromContent(content);
     }
 
     private static BusinessException imageNotFound() {

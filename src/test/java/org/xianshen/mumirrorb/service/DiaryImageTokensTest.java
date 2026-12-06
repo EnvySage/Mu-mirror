@@ -39,4 +39,13 @@ class DiaryImageTokensTest {
         assertFalse(DiaryImageTokens.sameText("看海\n![](vault:1)", "看山\n![](vault:2)"));
         assertFalse(DiaryImageTokens.sameText("`![](vault:1)`\n![](vault:2)", "`![](vault:3)`\n![](vault:2)"));
     }
+
+    @Test
+    void titleSkipsImagesAndBlockMarkers() {
+        assertEquals("看海", DiaryImageTokens.titleFromContent("![](vault:1)\n# 看海\n正文"));
+        assertEquals("看海", DiaryImageTokens.titleFromContent("> **看海**\n正文"));
+        assertEquals("看海", DiaryImageTokens.titleFromContent("- 看海"));
+        assertEquals("1. 看海", DiaryImageTokens.titleFromContent("1. 1. 看海"));
+        assertEquals("日记", DiaryImageTokens.titleFromContent("![](vault:1)\n"));
+    }
 }

@@ -198,10 +198,26 @@ public class VaultServiceImpl implements VaultService {
         long used = items.stream().mapToLong(i -> i.getSizeBytes() == null ? 0 : i.getSizeBytes()).sum()
                 + diaryImages.thumbnailBytes(userId);
         List<VaultItemVO> result = new ArrayList<>(items.size());
+        var diaryRecords = new LinkedHashSet<Long>();
         for (VaultItem item : items) {
             if ((prefix == null || item.getMime().startsWith(prefix))
                     && (category == null || category.isBlank() || category.equalsIgnoreCase(item.getCategory()))) {
-                result.add(toVO(item, used, null));
+                VaultItemVO view = toVO(item, used, null);
+                result.add(view);
+                if (view.getDiaryRecordId() != null) diaryRecords.add(view.getDiaryRecordId());
+            }
+        }
+        if (!diaryRecords.isEmpty()) {
+            Map<Long, DiaryImageAssets.RecordInfo> records = diaryImages.recordInfo(userId, diaryRecords);
+            for (VaultItemVO view : result) {
+                if (view.getDiaryRecordId() == null) continue;
+                DiaryImageAssets.RecordInfo record = records.get(view.getDiaryRecordId());
+                if (record == null) {
+                    view.setDiaryRecordId(null);
+                } else {
+                    view.setDiaryTitle(record.title());
+                    view.setDiaryDate(record.date());
+                }
             }
         }
         return result;

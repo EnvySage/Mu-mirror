@@ -25,8 +25,11 @@ import org.xianshen.mumirrorb.vault.FileTypeDetector;
 import org.xianshen.mumirrorb.vault.VaultStorage;
 
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -98,6 +101,23 @@ class VaultServiceTest {
         doReturn(image).when(itemMapper).selectAliveById(42L, USER_ID);
 
         assertThrows(BusinessException.class, () -> vaultService.recall(USER_ID, 42L));
+    }
+
+    @Test
+    void diaryAssetListCarriesItsSourceDiaryTitleAndDate() {
+        var image = VaultItem.builder().id(42L).userId(USER_ID).category("diary")
+                .mime("image/webp").sizeBytes(100L).diaryRecordId(7L)
+                .digestStatus("skipped").build();
+        doReturn(List.of(image)).when(itemMapper).selectAliveByUser(USER_ID);
+        doReturn(Map.of(7L, new DiaryImageAssets.RecordInfo(7L, "全链路日记", LocalDate.of(2026, 12, 6))))
+                .when(diaryImages).recordInfo(USER_ID, Set.of(7L));
+
+        var list = vaultService.list(USER_ID, null, "diary");
+
+        assertEquals(1, list.size());
+        assertEquals(7L, list.get(0).getDiaryRecordId());
+        assertEquals("全链路日记", list.get(0).getDiaryTitle());
+        assertEquals(LocalDate.of(2026, 12, 6), list.get(0).getDiaryDate());
     }
 
     @Test
