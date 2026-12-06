@@ -12,6 +12,7 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -27,6 +28,7 @@ import org.xianshen.mumirrorb.common.exception.BusinessException;
 import org.xianshen.mumirrorb.pojo.R;
 import org.xianshen.mumirrorb.pojo.VO.VaultItemVO;
 import org.xianshen.mumirrorb.service.VaultService;
+import org.xianshen.mumirrorb.vault.DiaryImageAssets;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -54,6 +56,16 @@ public class VaultController {
         return UUID.fromString(userIdStr);
     }
 
+    @ExceptionHandler(BusinessException.class)
+    public ResponseEntity<R<Void>> vaultError(BusinessException error) {
+        int status = switch (error.getCode()) {
+            case 409 -> 409;
+            case 4041 -> 404;
+            default -> 200;
+        };
+        return ResponseEntity.status(status).body(R.fail(error.getCode(), error.getMessage()));
+    }
+
     @Operation(
             summary = "上传文件",
             description = "multipart/form-data。单文件 ≤20MB、配额 500MB、magic bytes 白名单校验、SHA-256 去重。"
@@ -71,21 +83,44 @@ public class VaultController {
             @RequestParam("file") MultipartFile file,
             @Parameter(description = "一句话描述（可空）", example = "开题报告")
             @RequestParam(value = "description", required = false) String description,
-            @RequestParam(value = "paymentReceipt", defaultValue = "false") boolean paymentReceipt) throws java.io.IOException {
+            @RequestParam(value = "paymentReceipt", defaultValue = "false") boolean paymentReceipt,
+            @RequestParam(required = false) String category,
+            @RequestParam(required = false) MultipartFile thumbnail,
+            @RequestParam(defaultValue = "false") boolean noIndex) throws java.io.IOException {
         UUID userId = getCurrentUserId();
+        if (DiaryImageAssets.CATEGORY.equalsIgnoreCase(category)) {
+            if (paymentReceipt) {
+                throw new BusinessException(ResultCode.PARAM_ERROR, "日记图片不能作为支付凭证");
+            }
+            return R.ok("上传成功", vaultService.uploadDiaryImage(userId, file, thumbnail, description));
+        }
+        if ((category != null && !category.isBlank()) || thumbnail != null || noIndex) {
+            throw new BusinessException(ResultCode.PARAM_ERROR, "无效的上传分类或缩略图参数");
+        }
         return R.ok("上传成功", vaultService.upload(userId, file, description, paymentReceipt));
     }
 
     @Operation(
             summary = "资产列表",
-            description = "时间倒序文件卡（永不携带本体）；type=document|image|audio 筛选；含配额占用。"
+            description = "时间倒序文件卡（永不携带本体）；支持 type 和 category 筛选；含配额占用。"
     )
     @GetMapping
     public R<List<VaultItemVO>> list(
             @Parameter(description = "类型筛选", example = "document")
-            @RequestParam(required = false) String type) {
+            @RequestParam(required = false) String type,
+            @RequestParam(required = false) String category) {
         UUID userId = getCurrentUserId();
-        return R.ok("查询成功", vaultService.list(userId, type));
+        return R.ok("查询成功", vaultService.list(userId, type, category));
+    }
+
+    @GetMapping("/{id}")
+    public R<VaultItemVO> detail(@PathVariable Long id) {
+        return R.ok("查询成功", vaultService.detail(getCurrentUserId(), id));
+    }
+
+    @GetMapping("/{id}/thumbnail")
+    public ResponseEntity<ByteArrayResource> thumbnail(@PathVariable Long id) {
+        return fileResponse(vaultService.thumbnail(getCurrentUserId(), id), true);
     }
 
     @Operation(
@@ -116,14 +151,15 @@ public class VaultController {
     }
 
     @Operation(
-            summary = "删除文件（硬删除，防误删后四位校验）",
-            description = "物理删除 + 级联清消化 chunks（向量库无孤儿）；deleted_at 留审计位。"
+            summary = "删除文件（防误删后四位校验）",
+            description = "未关联的日记图片软删，已关联的返回 409。其他资产物理删除并清理消化 chunks。"
                     + "资产页路径需请求头 X-Confirm-Name = 文件名后四位（不符 400）；"
                     + "对话内路径带 X-Confirm-Skip: inline（有内联确认卡）免此校验。"
     )
     @ApiResponses(value = {
             @ApiResponse(responseCode = "200", description = "删除成功"),
             @ApiResponse(responseCode = "400", description = "文件名后四位不符 / 缺确认"),
+            @ApiResponse(responseCode = "409", description = "图片已关联日记或审核稿"),
             @ApiResponse(responseCode = "404", description = "资产不存在（含非本人）"),
             @ApiResponse(responseCode = "401", description = "未登录")
     })
@@ -235,6 +271,8 @@ public class VaultController {
         };
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION, disposition + "; filename*=UTF-8''" + encodedName)
+                .header(HttpHeaders.CACHE_CONTROL, "private, no-store")
+                .header("X-Content-Type-Options", "nosniff")
                 .contentType(MediaType.parseMediaType(mime))
                 .contentLength(result.data().length)
                 .body(resource);

@@ -96,6 +96,13 @@ public class SecurityConfig {
                 .anyRequest().authenticated()
             )
 
+            .exceptionHandling(errors -> errors.defaultAuthenticationEntryPointFor(
+                    (request, response, exception) -> response.setStatus(401),
+                    new org.springframework.security.web.util.matcher.AntPathRequestMatcher("/vault/**"))
+                    .defaultAuthenticationEntryPointFor(
+                            new org.springframework.security.web.authentication.Http403ForbiddenEntryPoint(),
+                            org.springframework.security.web.util.matcher.AnyRequestMatcher.INSTANCE))
+
             // 添加 JWT 过滤器
             .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)
             .addFilterBefore(agentCommandAuthFilter, JwtAuthenticationFilter.class);

@@ -18,6 +18,7 @@ import org.xianshen.mumirrorb.pojo.DTO.RecordDTO;
 import org.xianshen.mumirrorb.pojo.DTO.TodoResolutionDTO;
 import org.xianshen.mumirrorb.service.RecordDraftService;
 import org.xianshen.mumirrorb.service.RecordService;
+import org.xianshen.mumirrorb.vault.DiaryImageTokens;
 
 import java.time.OffsetDateTime;
 import java.nio.charset.StandardCharsets;
@@ -195,6 +196,12 @@ final class RecordActionValidation {
             // A single segment is the reviewed body. Keep its persisted text in sync with finalContent.
             draft.getSegments().get(0).setText(draft.getFinalContent());
         } else if (draft.getSegments() != null && !draft.getSegments().isEmpty()) {
+            draft.setFinalContent(String.join("\n", draft.getSegments().stream().map(RecordDraftDTO.Segment::getText).toList()));
+        }
+        if ("AI_ASSISTED".equals(draft.getMode()) && draft.getSegments() != null && !draft.getSegments().isEmpty()) {
+            for (RecordDraftDTO.Segment segment : draft.getSegments()) {
+                segment.setText(DiaryImageTokens.withoutImages(segment.getText()));
+            }
             draft.setFinalContent(String.join("\n", draft.getSegments().stream().map(RecordDraftDTO.Segment::getText).toList()));
         }
     }

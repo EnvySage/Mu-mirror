@@ -8,6 +8,7 @@ import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
@@ -46,6 +47,13 @@ public class VaultItemVO {
     @Schema(description = "分类（contentType 口径）", example = "learning")
     private String category;
     private Boolean paymentReceipt;
+    private String diaryImageId;
+    private Long diaryRecordId;
+    private String diaryTitle;
+    private LocalDate diaryDate;
+    private Boolean hasThumbnail;
+    private Boolean diaryInDraft;
+    private Boolean diarySaved;
 
     @Schema(description = "描述（用户提示 / LLM 命名）", example = "RAG 方向毕设开题报告")
     private String description;

@@ -26,6 +26,7 @@ import org.xianshen.mumirrorb.pipeline.ClassifyItemConverter;
 import org.xianshen.mumirrorb.pipeline.TimeSubstitutionApplier;
 import org.xianshen.mumirrorb.service.RecordService;
 import org.xianshen.mumirrorb.service.ChunkEmbeddingJobService;
+import org.xianshen.mumirrorb.vault.DiaryImageAssets;
 
 import org.xianshen.mumirrorb.pipeline.event.RecordCreatedEvent;
 
@@ -57,6 +58,8 @@ public class RecordServiceImpl implements RecordService {
     @org.springframework.beans.factory.annotation.Autowired protected org.xianshen.mumirrorb.mapper.GrowthEntryMapper growthEntries;
     @org.springframework.beans.factory.annotation.Autowired protected org.xianshen.mumirrorb.service.GrowthService growthService;
 
+    @org.springframework.beans.factory.annotation.Autowired protected DiaryImageAssets diaryImages;
+
     protected final RecordMapper recordMapper;
     protected final ChunkMapper chunkMapper;
     protected final SnapshotLineageService snapshotLineageService;
@@ -73,7 +76,13 @@ public class RecordServiceImpl implements RecordService {
     @Override
     @Transactional
     public RecordVO create(RecordDTO dto, UUID userId) {
-        return recordCommands.create(dto, userId);
+        return recordCommands.create(dto, userId, null);
+    }
+
+    @Override
+    @Transactional
+    public RecordVO create(RecordDTO dto, UUID userId, UUID diaryProposalId) {
+        return recordCommands.create(dto, userId, diaryProposalId);
     }
 
     @Override

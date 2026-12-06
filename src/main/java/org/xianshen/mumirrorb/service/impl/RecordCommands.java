@@ -26,6 +26,7 @@ import org.xianshen.mumirrorb.pipeline.ClassifyItemConverter;
 import org.xianshen.mumirrorb.pipeline.TimeSubstitutionApplier;
 import org.xianshen.mumirrorb.service.RecordService;
 import org.xianshen.mumirrorb.service.ChunkEmbeddingJobService;
+import org.xianshen.mumirrorb.vault.DiaryImageTokens;
 
 import org.xianshen.mumirrorb.pipeline.event.RecordCreatedEvent;
 
@@ -62,7 +63,7 @@ final class RecordCommands {
 
 
     @Transactional
-    public RecordVO create(RecordDTO dto, UUID userId) {
+    public RecordVO create(RecordDTO dto, UUID userId, UUID diaryProposalId) {
         owner.log.info("============ 创建记录开始 ============");
         owner.log.info("用户ID: {}, 内容长度: {}", userId, dto.getContent() != null ? dto.getContent().length() : 0);
 
@@ -97,7 +98,9 @@ final class RecordCommands {
                 .createdAt(OffsetDateTime.now())
                 .updatedAt(OffsetDateTime.now())
                 .build();
+        List<Long> images = DiaryImageTokens.ids(dto.getContent());
         owner.recordMapper.insert(record);
+        if (!images.isEmpty()) owner.diaryImages.bind(userId, diaryProposalId, record.getId(), images);
         owner.log.info("记录已入库，ID: {}, 状态: {}", record.getId(), record.getStatus().getValue());
 
         if (dto.isRequestAiProcessing()) {
@@ -128,6 +131,9 @@ final class RecordCommands {
                 || (Integer.valueOf(1).equals(record.getIndexPolicyVersion()) && Boolean.TRUE.equals(record.getUserReviewed()))
                 || (record.getMemoryState() != null && record.getMemoryState() != RecordMemoryState.NONE))
             throw new BusinessException(ResultCode.PARAM_ERROR, "只有未授权 AI 的仅记录可以编辑原文");
+        List<Long> images = DiaryImageTokens.ids(content);
+        if (!images.isEmpty() || !DiaryImageTokens.ids(record.getContent()).isEmpty())
+            owner.diaryImages.bind(userId, null, recordId, images);
         record.setContent(content);
         record.setUpdatedAt(OffsetDateTime.now());
         owner.recordMapper.updateById(record);
@@ -145,6 +151,7 @@ final class RecordCommands {
 
         if (!"user".equals(record.getSource()))
             throw new BusinessException(ResultCode.PARAM_ERROR, "仅支持删除用户记录");
+        if (owner.diaryImages != null) owner.diaryImages.detach(userId, recordId);
         record.setDeletedAt(OffsetDateTime.now());
         record.setProcessingVersion((record.getProcessingVersion() == null ? 0 : record.getProcessingVersion()) + 1);
         owner.recordMapper.updateById(record);

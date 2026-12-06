@@ -1,5 +1,7 @@
 package org.xianshen.mumirrorb.service.impl;
 
+import org.xianshen.mumirrorb.vault.DiaryImageTokens;
+
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -99,9 +101,10 @@ public class SummaryServiceImpl implements SummaryService {
         OffsetDateTime dayStart = date.atStartOfDay(ZONE).toOffsetDateTime();
         OffsetDateTime dayEnd = date.plusDays(1).atStartOfDay(ZONE).toOffsetDateTime();
 
-        List<Map<String, Object>> dayRecords = statsMapper.selectDayRecords(userId, dayStart, dayEnd);
+        List<Map<String, Object>> sourceRows = statsMapper.selectDayRecords(userId, dayStart, dayEnd);
+        List<Map<String, Object>> dayRecords = sourceRows.stream().filter(row -> !modelText(row).isBlank()).toList();
         if (dayRecords.isEmpty()) return null;
-        String onlySegment = dayRecords.size() == 1 ? dayRecords.get(0).get("content").toString().strip() : "";
+        String onlySegment = dayRecords.size() == 1 ? modelText(dayRecords.get(0)) : "";
         boolean shortRecap = !onlySegment.isBlank()
                 && onlySegment.codePointCount(0, onlySegment.length()) <= SHORT_RECAP_MAX_CHARS;
         String summaryText = shortRecap ? onlySegment
@@ -113,7 +116,7 @@ public class SummaryServiceImpl implements SummaryService {
         }
 
         lineage.lockUserLineage(userId);
-        if (!dayRecords.equals(statsMapper.selectDayRecords(userId, dayStart, dayEnd))) return null;
+        if (!sourceRows.equals(statsMapper.selectDayRecords(userId, dayStart, dayEnd))) return null;
         if (!force && findBySummaryDate(userId, summaryDate, true) != null) return null;
         deleteDailySummary(userId, summaryDate);
 
@@ -267,11 +270,15 @@ public class SummaryServiceImpl implements SummaryService {
     /** 单条记录进 prompt 的字符上限（防长文把 prompt 撑爆） */
     private static final int DAY_RECORD_MAX_CHARS = 600;
 
+    private static String modelText(Map<String, Object> row) {
+        return DiaryImageTokens.withoutImages(java.util.Objects.toString(row.get("content"), "")).strip();
+    }
+
     private MirrorChatProto.ChatRequest buildDailyPrompt(String summaryDate, List<Map<String, Object>> dayRecords) {
         StringBuilder prompt = new StringBuilder("根据以下已授权片段回看 ").append(summaryDate)
                 .append("，只讲一两个具体场景。材料很少时可以只保留一句原话。片段可能不覆盖全天。\n");
         for (Map<String, Object> row : dayRecords) {
-            String text = row.get("content").toString().strip();
+            String text = modelText(row);
             if (text.length() > DAY_RECORD_MAX_CHARS)
                 text = text.substring(0, text.offsetByCodePoints(0,
                         Math.min(text.codePointCount(0, text.length()), DAY_RECORD_MAX_CHARS))) + "…";

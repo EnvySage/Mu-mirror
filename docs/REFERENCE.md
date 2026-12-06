@@ -1,5 +1,21 @@
 # Mu-mirror-B 参考：API、配置与测试
 
+## 日记 Markdown 与图片（V27）
+
+日记原始输入保留 Markdown。正式记录只接受当前账号的日记图片，正文以 `![说明](vault:ID)` 引用，每篇最多 6 张且不能重复；同一图片只能保存到一篇日记。AI 整理、重新分析、日报、画像和回忆只读取文字。仅保存的原文可编辑。AI 审核确认后锁定正文和图片。
+
+| 方法与路径 | 参数与结果 |
+| --- | --- |
+| `POST /vault/upload` | multipart 中携带 `category=diary`、`file`、`thumbnail`。大图接受 PNG 或 WebP，长边最多 2048，最多 2 MiB；缩略图接受 WebP，长边最多 400，最多 300 KiB。两份字节计入资产配额。结果为 `digestStatus=skipped`，不进入 AI 资产检索。 |
+| `GET /vault?category=diary`、`GET /vault/{id}` | 使用当前登录身份。日记资产含缩略图状态，已绑定时返回日记 ID、标题和北京时间日期。 |
+| `GET /vault/{id}/preview`、`GET /vault/{id}/thumbnail` | 登录后读取原图和缩略图。非本人和已删文件返回 404。 |
+| `PATCH /assistant/actions/{id}` | 在待审核且版本匹配时，使用 `payload.diaryImageContent` 更新原始输入里的图片。文字通过现有分段编辑入口提交。 |
+| `DELETE /vault/{id}` | 在审核候选或已保存记录中使用的图片返回 409。取消候选、审核中移除本次新添加的图片，均软删资产并释放两份图片字节。 |
+
+只有从未随记录保存、上传满 24 小时且没有有效候选持有的图片会自动清理。已保存日记移图或整篇删除后保留资产，解除它与日记的关联。存储到数据库的日记原文仍保留编辑时的 Markdown 写法。
+
+已有库先确认 V26，备份后在隔离副本单事务试跑 `migration-v27-diary-images.sql`。新库由 `schema.sql` 初始化，AI reader 继续只读取授权视图。旧前端可显示原文 token。带图文数据的旧后端缺少 V27 生命周期保护，回退前应确认停写或使用支持该保护的后端版本。
+
 ## 支付凭证与资产检索（V26）
 
 资产上传可带 multipart 字段 `paymentReceipt=true`，图片也可在 `PUT /vault/{id}` 或 `POST /vault/{id}/confirm` 中修改该布尔标记。资产响应返回 `paymentReceipt`，前端据此分组。标记与原文件、日记分类及确认状态独立。已有库先执行 V26，脚本只在首次加列时回填有明确来源的历史凭证。确认接口返回的 `digestStatus` 决定可检索性，`extracted` 表示文件已保管且确认仍可重试。

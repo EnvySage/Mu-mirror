@@ -80,7 +80,7 @@ class LedgerWishRepository {
     boolean ownsImage(UUID owner, long id) {
         return Boolean.TRUE.equals(db.queryForObject("""
                 SELECT EXISTS (SELECT 1 FROM vault_items WHERE user_id = ? AND id = ?
-                    AND deleted_at IS NULL AND mime LIKE 'image/%')
+                    AND deleted_at IS NULL AND mime LIKE 'image/%' AND category IS DISTINCT FROM 'diary')
                 """, Boolean.class, owner, id));
     }
 

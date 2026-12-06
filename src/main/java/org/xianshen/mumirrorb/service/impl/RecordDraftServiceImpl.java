@@ -12,6 +12,8 @@ import org.xianshen.mumirrorb.pojo.VO.SettingsVO;
 import org.xianshen.mumirrorb.service.RecordDraftService;
 import org.xianshen.mumirrorb.service.SettingsService;
 
+import org.xianshen.mumirrorb.vault.DiaryImageTokens;
+
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -46,7 +48,8 @@ public class RecordDraftServiceImpl implements RecordDraftService {
     @Override
     public void reanalyzeCore(UUID userId, RecordDraftDTO draft) {
         var requested = draft.getSegments();
-        var texts = requested.stream().map(RecordDraftDTO.Segment::getText).toList();
+        var texts = requested.stream().map(segment -> DiaryImageTokens.withoutImages(segment.getText())).toList();
+        if (texts.stream().anyMatch(String::isBlank)) throw new IllegalArgumentException("片段需包含可分析的文字");
         var response = aiGrpcClient.diaryLockedCore(userId, texts);
         if (response.getSkip() || !texts.equals(response.getItemsList().stream()
                 .map(RecordProcessorProto.ClassifyItem::getContent).toList()))
@@ -54,7 +57,7 @@ public class RecordDraftServiceImpl implements RecordDraftService {
         var analyzed = new ArrayList<RecordDraftDTO.Segment>();
         for (int i = 0; i < requested.size(); i++) {
             var source = requested.get(i);
-            var segment = segment(response.getItems(i), source.getText());
+            var segment = segment(response.getItems(i), texts.get(i));
             segment.setDraftId(source.getDraftId());
             segment.setMemoryEnabled(source.isMemoryEnabled());
             segment.setEmbeddingEnabled(source.getEmbeddingEnabled());
@@ -89,7 +92,8 @@ public class RecordDraftServiceImpl implements RecordDraftService {
             throw new IllegalArgumentException("记录模式只允许 ONLY_SAVE 或 AI_ASSISTED");
 
         // A genuinely private entry cannot enter any model path, even if an old UI sends AI_ASSISTED.
-        if (input.isPrivateInput() || "ONLY_SAVE".equals(requestedMode)) {
+        String analysisText = DiaryImageTokens.withoutImages(raw);
+        if (input.isPrivateInput() || "ONLY_SAVE".equals(requestedMode) || analysisText.isBlank()) {
             saveOnly(draft, input.isPrivateInput() ? "private input" : null);
             return draft;
         }
@@ -97,22 +101,22 @@ public class RecordDraftServiceImpl implements RecordDraftService {
         draft.setMode("AI_ASSISTED");
         try {
             String referenceDate = LocalDate.now(RECORD_ZONE).toString();
-            String context = core || ledgerDiaryContext == null ? raw
-                    : ledgerDiaryContext.withLinkedFacts(userId, input.getSourceRecordId(), raw);
+            String context = core || ledgerDiaryContext == null ? analysisText
+                    : ledgerDiaryContext.withLinkedFacts(userId, input.getSourceRecordId(), analysisText);
             boolean selective = draft.getIndexPolicyVersion() == 1;
             RecordProcessorProto.ClassifyResponse response = core
-                    ? aiGrpcClient.diaryCore(userId, raw, !selective, referenceDate)
+                    ? aiGrpcClient.diaryCore(userId, analysisText, !selective, referenceDate)
                     : selective ? aiGrpcClient.classify(userId, context, true, referenceDate)
                     : aiGrpcClient.classifySingle(userId, context, null, referenceDate);
             if (response.getSkip() || response.getItemsCount() == 0)
                 throw new IllegalStateException(response.getSkipReason().isBlank() ? "分类未返回候选" : response.getSkipReason());
-            if (core && !withoutWhitespace(raw).equals(withoutWhitespace(response.getItemsList().stream()
+            if (core && !withoutWhitespace(analysisText).equals(withoutWhitespace(response.getItemsList().stream()
                     .map(RecordProcessorProto.ClassifyItem::getContent).collect(java.util.stream.Collectors.joining()))))
                 throw new IllegalStateException("整理正文与原文不一致");
             List<RecordDraftDTO.Segment> segments = new ArrayList<>();
             List<java.util.Map<String,Object>> todos = new ArrayList<>();
             for (RecordProcessorProto.ClassifyItem item : response.getItemsList()) {
-                String body = selective && !item.getContent().isBlank() ? item.getContent() : raw;
+                String body = selective && !item.getContent().isBlank() ? DiaryImageTokens.withoutImages(item.getContent()) : analysisText;
                 if (selective && response.getItemsCount() > 1 && item.getContent().isBlank())
                     throw new IllegalStateException("拆分片段缺少正文");
                 String resolved = TimeSubstitutionApplier.apply(body, item.getTimeSubstitutionsList());
@@ -175,7 +179,7 @@ public class RecordDraftServiceImpl implements RecordDraftService {
     public void addSuggestions(UUID userId, RecordDraftDTO draft) {
         long axesVersion = aiGrpcClient.growthAxesVersion(userId);
         var response = aiGrpcClient.diarySuggestions(userId,
-                draft.getSegments().stream().map(RecordDraftDTO.Segment::getText).toList());
+                draft.getSegments().stream().map(segment -> DiaryImageTokens.withoutImages(segment.getText())).toList());
         if (response == null) {
             draft.setSuggestionStatus("NONE");
             return;

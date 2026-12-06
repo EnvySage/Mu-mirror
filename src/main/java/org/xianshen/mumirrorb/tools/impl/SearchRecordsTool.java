@@ -1,5 +1,7 @@
 package org.xianshen.mumirrorb.tools.impl;
 
+import org.xianshen.mumirrorb.vault.DiaryImageTokens;
+
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
@@ -156,7 +158,7 @@ public class SearchRecordsTool implements ToolExecutor {
             m.put("chunk_id", r.getChunkId());
             m.put("record_id", r.getRecordId());
             m.put("title", r.getTitle());
-            m.put("quote", preview(r.getContent(), 120));
+            m.put("quote", preview(DiaryImageTokens.withoutImages(r.getContent()), 120));
             m.put("date", r.getCreatedAt());
             m.put("content_type", r.getContentType());
             m.put("moods", moodsJson(r.getMoodsJson()));

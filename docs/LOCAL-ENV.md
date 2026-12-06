@@ -33,7 +33,7 @@ git pull --rebase
 git config core.hooksPath .githooks
 ```
 
-数据库需 PostgreSQL 和 `vector`、`btree_gist` 扩展。新库执行 `Mu-mirror-B/src/main/resources/db/schema.sql`。已有库根据各机迁移记录按编号补齐至 V25，迁移和回退条件见 [REFERENCE](REFERENCE.md)。
+数据库需 PostgreSQL 和 `vector`、`btree_gist` 扩展。新库执行 `Mu-mirror-B/src/main/resources/db/schema.sql`。已有库根据各机迁移记录按编号补齐至 V27，迁移和回退条件见 [REFERENCE](REFERENCE.md)。
 
 ### 3.2 Java 后端
 
@@ -111,13 +111,13 @@ git status
 
 数据库名和端口可以两台机器不同，但**表结构必须通过 Git 同步**。任何新表、列、索引、函数、触发器都按同一流程：
 
-1. 在 `src/main/resources/db/` 新增下一个编号的迁移，当前基线到 `migration-v25-daily-discipline.sql`。
+1. 在 `src/main/resources/db/` 新增下一个编号的迁移，当前基线到 `migration-v27-diary-images.sql`。
 2. 同一提交更新 `schema.sql`，让新库一次建到最新结构；不要只改迁移。
 3. 不改已发布的迁移文件；需要修正时新开一条迁移。
-4. 两台机器按本机迁移记录执行缺失脚本。确认现有库已到 V24 时，应用 V25 的命令如下。
+4. 两台机器按本机迁移记录执行缺失脚本。确认现有库已到 V26 时，应用 V27 的命令如下。
 
 ```bash
-psql -X -v ON_ERROR_STOP=1 -1 -d mu_mirror -f src/main/resources/db/migration-v25-daily-discipline.sql
+psql -X -v ON_ERROR_STOP=1 -1 -d mu_mirror -f src/main/resources/db/migration-v27-diary-images.sql
 ```
 
 5. 新机器/新库直接执行 `schema.sql`，不要逐份重放旧迁移。

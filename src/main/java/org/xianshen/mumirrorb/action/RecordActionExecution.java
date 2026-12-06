@@ -18,6 +18,7 @@ import org.xianshen.mumirrorb.pojo.DTO.RecordDTO;
 import org.xianshen.mumirrorb.pojo.DTO.TodoResolutionDTO;
 import org.xianshen.mumirrorb.service.RecordDraftService;
 import org.xianshen.mumirrorb.service.RecordService;
+import org.xianshen.mumirrorb.vault.DiaryImageTokens;
 
 import java.time.OffsetDateTime;
 import java.nio.charset.StandardCharsets;
@@ -58,6 +59,7 @@ final class RecordActionExecution {
             }
         }
         owner.normalizeSingleFinalContent(draft);
+        var imageIds = DiaryImageTokens.ids(draft.getRawContent());
         Long sourceId = "record.organize".equals(action.getKind()) ? draft.getSourceRecordId() : null;
         Long correctionOfId = payload.path("correctionOfRecordId").isIntegralNumber()
                 ? payload.path("correctionOfRecordId").asLong() : null;
@@ -70,6 +72,7 @@ final class RecordActionExecution {
         }
         if ("ONLY_SAVE".equals(draft.getMode())) {
             if (sourceId != null) {
+                if (owner.diaryImages != null) owner.diaryImages.discard(action.getUserId(), action.getActionId());
                 ObjectNode unchanged = owner.json.createObjectNode().put("recordId", sourceId).put("savedOnly", true);
                 unchanged.put("outcome", "SAVED_ONLY_FALLBACK");
                 return ActionExecution.applied(unchanged);
@@ -77,7 +80,8 @@ final class RecordActionExecution {
             RecordDTO dto = new RecordDTO();
             dto.setContent(draft.getRawContent());
             dto.setCorrectionOfRecordId(correctionOfId);
-            var created = owner.records.create(dto, action.getUserId());
+            var created = imageIds.isEmpty() ? owner.records.create(dto, action.getUserId())
+                    : owner.records.create(dto, action.getUserId(), action.getActionId());
             stampWrittenAt(created.getId(), action);
             owner.publishRecordConfirmed(created.getId(), action.getUserId());
             ObjectNode saved = owner.json.createObjectNode().put("recordId", created.getId()).put("savedOnly", true);
@@ -90,7 +94,8 @@ final class RecordActionExecution {
             RecordDTO dto = new RecordDTO();
             dto.setContent(draft.getRawContent());
             dto.setCorrectionOfRecordId(correctionOfId);
-            var created = owner.records.create(dto, action.getUserId());
+            var created = imageIds.isEmpty() ? owner.records.create(dto, action.getUserId())
+                    : owner.records.create(dto, action.getUserId(), action.getActionId());
             record = owner.ownedSource(action.getUserId(), created.getId());
             stampWrittenAt(record, action);
         } else {
@@ -99,6 +104,10 @@ final class RecordActionExecution {
             if (!Objects.equals(action.getTargetVersions().path(String.valueOf(sourceId)).asText(), owner.targetVersion(record)))
                 throw new BusinessException(409, "记录原文已变化，请重新准备整理候选");
             owner.validateOrganizeSource(action.getUserId(), record);
+            if (!imageIds.isEmpty() || !DiaryImageTokens.ids(record.getContent()).isEmpty()) {
+                owner.diaryImages.bind(action.getUserId(), action.getActionId(), record.getId(), imageIds);
+                record.setContent(draft.getRawContent());
+            }
         }
         record.setAiProcessingAuthorized(true);
         record.setIndexPolicyVersion(draft.getIndexPolicyVersion());
@@ -124,7 +133,8 @@ final class RecordActionExecution {
             if (segment.getTaskStatus() != null) metadata.put("taskStatus", segment.getTaskStatus());
             if (segment.getEmbeddingReason() != null) metadata.put("embeddingReason", segment.getEmbeddingReason());
             Chunk chunk = Chunk.builder().userId(action.getUserId()).recordId(record.getId())
-                    .content(draft.getRawContent()).segment(segment.getText()).classifiedSegment(segment.getText())
+                    .content(DiaryImageTokens.withoutImages(draft.getRawContent()))
+                    .segment(segment.getText()).classifiedSegment(segment.getText())
                     .metadata(metadata).embeddingEnabled(segment.getEmbeddingEnabled())
                     .userEdited(true).aiMemoryApproved(false).todoApproved(false)
                     .contentVersion(1L).embeddingStatus("not_requested").createdAt(OffsetDateTime.now()).build();

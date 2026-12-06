@@ -22,6 +22,9 @@ public interface RecordService {
      */
     RecordVO create(RecordDTO dto, UUID userId);
 
+    /** Creates a diary using images reserved by a confirmed proposal. */
+    RecordVO create(RecordDTO dto, UUID userId, UUID diaryProposalId);
+
     /** 用户对已保存原文明确请求 AI 整理。 */
     RecordVO organize(Long recordId, UUID userId);
 

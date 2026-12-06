@@ -36,6 +36,7 @@ DIARY_REPORT_LINEAGE_MIGRATION="src/main/resources/db/migration-v23-diary-report
 GROWTH_AXES_SETUP_MIGRATION="src/main/resources/db/migration-v24-growth-axes-setup.sql"
 DAILY_DISCIPLINE_MIGRATION="src/main/resources/db/migration-v25-daily-discipline.sql"
 VAULT_PAYMENT_RECEIPT_MIGRATION="src/main/resources/db/migration-v26-vault-payment-receipt.sql"
+DIARY_IMAGES_MIGRATION="src/main/resources/db/migration-v27-diary-images.sql"
 ENV_FILE="$MIRROR_HOME/shared/backend.env"
 
 log() { printf '\n\033[1;34m[%s]\033[0m %s\n' "$(date '+%F %T')" "$*"; }
@@ -47,6 +48,7 @@ die() { printf '\n\033[1;31m✗ %s\033[0m\n' "$*" >&2; exit 1; }
 [[ -f "$GROWTH_AXES_SETUP_MIGRATION" ]] || die "缺少五维设置 v24 迁移"
 [[ -f "$DAILY_DISCIPLINE_MIGRATION" ]] || die "缺少今日自律 v25 迁移"
 [[ -f "$VAULT_PAYMENT_RECEIPT_MIGRATION" ]] || die "缺少支付凭证 v26 迁移"
+[[ -f "$DIARY_IMAGES_MIGRATION" ]] || die "缺少日记图片 v27 迁移"
 [[ -f "$PERSONAL_STATEMENTS_MIGRATION" && -f "$DIARY_REPORT_LINEAGE_MIGRATION" ]] || die "缺少日记记忆 v22/v23 迁移"
 [[ -f "$ENV_FILE" ]] || die "缺 $ENV_FILE —— 先跑 deploy/init-server.sh 并填密钥"
 JAR="$(ls -1 target/*.jar 2>/dev/null | grep -v '\.original$' | head -n1 || true)"
@@ -204,6 +206,8 @@ if [[ -f "$MIGRATION" || -f "$RECORD_CATEGORY_MIGRATION" || -f "$RECORD_SELECTIV
     || die "今日自律 v25 迁移失败"
   psql "$PG_URI" -U "$DB_USER_V" --single-transaction -v ON_ERROR_STOP=1 -q -f "$VAULT_PAYMENT_RECEIPT_MIGRATION" >/dev/null \
     || die "支付凭证 v26 迁移失败"
+  psql "$PG_URI" -U "$DB_USER_V" --single-transaction -v ON_ERROR_STOP=1 -q -f "$DIARY_IMAGES_MIGRATION" >/dev/null \
+    || die "日记图片 v27 迁移失败"
   touch "$RELEASE_DIR/.diary-memory-v23"
 else
   log "跳过迁移（未找到 $MIGRATION）"

@@ -17,6 +17,7 @@ import org.xianshen.mumirrorb.pojo.DO.Chunk;
 import org.xianshen.mumirrorb.pojo.DO.Record;
 import org.xianshen.mumirrorb.pojo.DO.VaultItem;
 import org.xianshen.mumirrorb.vault.ContentExtractor;
+import org.xianshen.mumirrorb.vault.DiaryImageAssets;
 import org.xianshen.mumirrorb.vault.VaultStorage;
 
 import java.time.OffsetDateTime;
@@ -100,6 +101,9 @@ public class DigestService {
         VaultItem item = itemMapper.selectById(itemId);
         if (item == null || item.getDeletedAt() != null) {
             log.warn("vault 消化跳过（item 不存在或已删除），item: {}，可能是上传事务未提交可见性竞态", itemId);
+            return;
+        }
+        if (DiaryImageAssets.CATEGORY.equals(item.getCategory())) {
             return;
         }
         if (item.getMime().startsWith("audio/")) {

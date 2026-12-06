@@ -39,6 +39,8 @@ public class RecordActionHandler implements ActionHandler {
     static final String REANALYZING = "REANALYZING";
     protected static final Set<String> ALLOWED_FIELDS = Set.of("rawContent", "mode", "privateInput", "sourceRecordId",
             "sourceRecordVersion", "recordDraft", "todoResolutions", "correctionOfRecordId");
+    @org.springframework.beans.factory.annotation.Autowired
+    protected org.xianshen.mumirrorb.vault.DiaryImageAssets diaryImages;
     protected final RecordDraftService drafts;
     protected final RecordService records;
     protected final RecordMapper recordMapper;

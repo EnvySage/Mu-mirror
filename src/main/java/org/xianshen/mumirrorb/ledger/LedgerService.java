@@ -316,7 +316,8 @@ public class LedgerService {
     private void validateEvidence(UUID owner, Long evidence) {
         if (evidence == null) return;
         var exists = db.queryForObject("""
-                SELECT EXISTS (SELECT 1 FROM vault_items WHERE id=? AND user_id=? AND deleted_at IS NULL)
+                SELECT EXISTS (SELECT 1 FROM vault_items WHERE id=? AND user_id=? AND deleted_at IS NULL
+                               AND category IS DISTINCT FROM 'diary')
                 """, Boolean.class, evidence, owner);
         if (!Boolean.TRUE.equals(exists)) throw bad("付款凭证不存在");
     }

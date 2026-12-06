@@ -1,5 +1,7 @@
 package org.xianshen.mumirrorb.grpc;
 
+import org.xianshen.mumirrorb.vault.DiaryImageTokens;
+
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import io.grpc.ManagedChannel;
 import io.grpc.StatusRuntimeException;
@@ -174,7 +176,7 @@ public class AiGrpcClient {
                     llmConfig.getProvider(), llmConfig.getModel(), llmConfig.getProtocol());
 
             RecordProcessorProto.ClassifyRequest.Builder requestBuilder = RecordProcessorProto.ClassifyRequest.newBuilder()
-                    .setContent(content)
+                    .setContent(DiaryImageTokens.withoutImages(content))
                     .setProcessingAuthorized(true)
                     .setLlmConfig(llmConfig);
             requestBuilder.setGrowthContext(growthContext(userId));
@@ -267,7 +269,7 @@ public class AiGrpcClient {
             CommonProto.LlmConfig llmConfig = buildLlmConfig(userId);
 
             RecordProcessorProto.ClassifyRequest.Builder requestBuilder = RecordProcessorProto.ClassifyRequest.newBuilder()
-                    .setContent(content)
+                    .setContent(DiaryImageTokens.withoutImages(content))
                     .setProcessingAuthorized(true)
                     .setLlmConfig(llmConfig)
                     .setSingle(true)
@@ -339,11 +341,11 @@ public class AiGrpcClient {
 
     public RecordProcessorProto.ClassifyResponse diaryCore(UUID userId, String raw, boolean single, String date) {
         return diaryReview(userId, "core", baseDiaryReview(userId)
-                .setContent(raw).setSingle(single).setReferenceDate(date));
+                .setContent(DiaryImageTokens.withoutImages(raw)).setSingle(single).setReferenceDate(date));
     }
 
     public RecordProcessorProto.ClassifyResponse diaryLockedCore(UUID userId, List<String> segments) {
-        return diaryReview(userId, "locked_core", baseDiaryReview(userId).addAllPreparedSegments(segments));
+        return diaryReview(userId, "locked_core", baseDiaryReview(userId).addAllPreparedSegments(segments.stream().map(DiaryImageTokens::withoutImages).toList()));
     }
 
     public RecordProcessorProto.ClassifyResponse diarySuggestions(UUID userId, List<String> segments) {
@@ -351,7 +353,7 @@ public class AiGrpcClient {
         var todos = todoHintTerms(userId);
         if (growth.getAxesCount() == 0 && todos.isEmpty()) return null;
         return diaryReview(userId, "suggestions", baseDiaryReview(userId)
-                .addAllPreparedSegments(segments).addAllOpenTodos(todos).setGrowthContext(growth));
+                .addAllPreparedSegments(segments.stream().map(DiaryImageTokens::withoutImages).toList()).addAllOpenTodos(todos).setGrowthContext(growth));
     }
 
     private RecordProcessorProto.ClassifyRequest.Builder baseDiaryReview(UUID userId) {
@@ -402,7 +404,7 @@ public class AiGrpcClient {
             CommonProto.EmbeddingConfig embedConfig = buildEmbeddingConfig(userId, apiModelOverride);
 
             EmbeddingProto.EmbedRequest request = EmbeddingProto.EmbedRequest.newBuilder()
-                    .setText(text)
+                    .setText(DiaryImageTokens.withoutImages(text))
                     .setEmbeddingConfig(embedConfig)
                     .build();
 

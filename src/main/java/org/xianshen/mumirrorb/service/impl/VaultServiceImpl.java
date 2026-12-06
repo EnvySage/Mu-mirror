@@ -27,6 +27,8 @@ import org.xianshen.mumirrorb.pojo.VO.VaultItemVO;
 import org.xianshen.mumirrorb.service.VaultService;
 import org.xianshen.mumirrorb.vault.ByteaVaultStorage;
 import org.xianshen.mumirrorb.vault.ContentExtractor;
+import org.xianshen.mumirrorb.vault.DiaryImageAssets;
+import org.xianshen.mumirrorb.vault.DiaryImageFile;
 import org.xianshen.mumirrorb.vault.FileTypeDetector;
 import org.xianshen.mumirrorb.vault.VaultStorage;
 
@@ -69,6 +71,7 @@ public class VaultServiceImpl implements VaultService {
     private final AiGrpcClient aiGrpcClient;
     private final DigestService digestService;
     private final org.springframework.context.ApplicationEventPublisher eventPublisher;
+    private final DiaryImageAssets diaryImages;
 
     // ==================== 上传 ====================
 
@@ -86,11 +89,7 @@ public class VaultServiceImpl implements VaultService {
                     humanSize(bytes.length) + " 超过单文件上限 " + humanSize(props.getMaxFileSizeBytes()));
         }
         // 2. 配额校验
-        long used = itemMapper.sumAliveBytes(userId);
-        if (used + bytes.length > props.getQuotaBytes()) {
-            throw new BusinessException(ResultCode.PARAM_ERROR,
-                    "空间不足：已用 " + humanSize(used) + " / " + humanSize(props.getQuotaBytes()));
-        }
+        long used = checkQuota(userId, bytes.length);
         // 3. magic bytes 白名单（不信扩展名；svg/zip/exe/视频天然拒）
         String mime = FileTypeDetector.detect(bytes, file.getOriginalFilename());
         if (mime == null) {
@@ -126,14 +125,7 @@ public class VaultServiceImpl implements VaultService {
                 .digestStatus("pending")
                 .createdAt(OffsetDateTime.now(ZONE))
                 .build();
-        itemMapper.insert(item);
-        String storageKey = "v" + item.getId() + ":" + UUID.randomUUID()
-                + "." + extOf(originalName);
-        item.setStorageKey(storageKey);
-        itemMapper.updateById(item);
-
-        // 8. 本体落分表
-        storage.put(storageKey, bytes);
+        storeFile(item, bytes);
 
         // 9. 消化异步——等事务提交后再触发，避免 digest 线程读不到未提交行（READ_COMMITTED 可见性竞态）
         Long itemId = item.getId();
@@ -149,21 +141,101 @@ public class VaultServiceImpl implements VaultService {
         return toVO(item, used + bytes.length, null);
     }
 
+    @Override
+    @Transactional(rollbackFor = IOException.class)
+    public VaultItemVO uploadDiaryImage(UUID userId, MultipartFile file, MultipartFile thumbnail,
+                                        String description) throws IOException {
+        var image = DiaryImageFile.read(file, false);
+        var thumb = DiaryImageFile.read(thumbnail, true);
+        if (description != null && description.length() > 500) {
+            throw new BusinessException(ResultCode.PARAM_ERROR, "描述最长 500 字");
+        }
+        int bytes = image.data().length + thumb.data().length;
+        long used = checkQuota(userId, bytes);
+        VaultItem item = VaultItem.builder()
+                .userId(userId)
+                .originalName(sanitizeName(file.getOriginalFilename()))
+                .storageKey("pending")
+                .sizeBytes((long) image.data().length)
+                .mime(image.mime())
+                .category(DiaryImageAssets.CATEGORY)
+                .paymentReceipt(false)
+                .description(firstNonBlank(description, null))
+                .digestStatus("skipped")
+                .createdAt(OffsetDateTime.now(ZONE))
+                .build();
+        storeFile(item, image.data());
+        diaryImages.storeThumbnail(item.getId(), thumb.data());
+        return toVO(item, used + bytes, null);
+    }
+
+    private long checkQuota(UUID userId, int bytes) {
+        diaryImages.lockQuota(userId);
+        long used = itemMapper.sumAliveBytes(userId) + diaryImages.thumbnailBytes(userId);
+        if (used + bytes > props.getQuotaBytes()) {
+            throw new BusinessException(ResultCode.PARAM_ERROR,
+                    "空间不足：已用 " + humanSize(used) + " / " + humanSize(props.getQuotaBytes()));
+        }
+        return used;
+    }
+
+    private void storeFile(VaultItem item, byte[] bytes) {
+        itemMapper.insert(item);
+        String storageKey = "v" + item.getId() + ":" + UUID.randomUUID()
+                + "." + extOf(item.getOriginalName());
+        item.setStorageKey(storageKey);
+        itemMapper.updateById(item);
+        storage.put(storageKey, bytes);
+    }
+
     // ==================== 列表 / 检索 ====================
 
     @Override
     @Transactional(readOnly = true)
-    public List<VaultItemVO> list(UUID userId, String typeFilter) {
+    public List<VaultItemVO> list(UUID userId, String typeFilter, String category) {
         String prefix = typePrefixOf(typeFilter);
-        List<VaultItem> items = itemMapper.selectAliveByUser(userId).stream()
-                .filter(i -> prefix == null || i.getMime().startsWith(prefix))
-                .toList();
-        long used = items.stream().mapToLong(i -> i.getSizeBytes() == null ? 0 : i.getSizeBytes()).sum();
+        List<VaultItem> items = itemMapper.selectAliveByUser(userId);
+        long used = items.stream().mapToLong(i -> i.getSizeBytes() == null ? 0 : i.getSizeBytes()).sum()
+                + diaryImages.thumbnailBytes(userId);
         List<VaultItemVO> result = new ArrayList<>(items.size());
         for (VaultItem item : items) {
-            result.add(toVO(item, used, null));
+            if ((prefix == null || item.getMime().startsWith(prefix))
+                    && (category == null || category.isBlank() || category.equalsIgnoreCase(item.getCategory()))) {
+                result.add(toVO(item, used, null));
+            }
         }
         return result;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public VaultItemVO detail(UUID userId, Long itemId) {
+        VaultItem item = requireAlive(itemId, userId);
+        VaultItemVO view = toVO(item, null, null);
+        if (view.getDiaryRecordId() != null) {
+            DiaryImageAssets.RecordInfo record = diaryImages.recordInfo(userId, view.getDiaryRecordId());
+            if (record == null) {
+                view.setDiaryRecordId(null);
+            } else {
+                view.setDiaryTitle(record.title());
+                view.setDiaryDate(record.date());
+            }
+        }
+        return view;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public DownloadResult thumbnail(UUID userId, Long itemId) {
+        VaultItem item = requireAlive(itemId, userId);
+        byte[] bytes = diaryImages.thumbnail(userId, itemId);
+        if (bytes == null) {
+            throw new BusinessException(ResultCode.RECORD_NOT_FOUND, "图片缩略图不存在或已删除");
+        }
+        VaultItemVO view = toVO(item, null, null);
+        view.setMime("image/webp");
+        view.setOriginalName("thumbnail.webp");
+        return new DownloadResult(view, bytes);
     }
 
     @Override
@@ -184,7 +256,9 @@ public class VaultServiceImpl implements VaultService {
         if (!patterns.isEmpty()) {
             for (VaultItem item : itemMapper.searchByKeyword(userId, patterns,
                     prefix == null ? null : prefix, prefix, since, props.getFindItemLimit())) {
-                hits.putIfAbsent(item.getId(), toVO(item, null, "weak"));
+                if (!isDiary(item)) {
+                    hits.putIfAbsent(item.getId(), toVO(item, null, "weak"));
+                }
             }
         }
 
@@ -196,7 +270,7 @@ public class VaultServiceImpl implements VaultService {
                     String vector = embedVector(userId, query);
                     for (Chunk c : chunkMapper.searchVaultBySimilarity(userId, vector, props.getFindItemLimit())) {
                         VaultItem item = itemMapper.selectAliveById(c.getVaultItemId(), userId);
-                        if (item != null && typeMatch(item, prefix)) {
+                        if (item != null && !isDiary(item) && typeMatch(item, prefix)) {
                             // 内容向量命中 = 强引用
                             hits.putIfAbsent(item.getId(), toVO(item, null, "strong"));
                         }
@@ -210,7 +284,9 @@ public class VaultServiceImpl implements VaultService {
         // ③ 兜底层：零 key（无命中且给了时间/类型）按类型+时间窗
         if (hits.isEmpty() && (prefix != null || since != null)) {
             for (VaultItem item : itemMapper.selectByTypeAndWindow(userId, prefix, since, props.getFindItemLimit())) {
-                hits.putIfAbsent(item.getId(), toVO(item, null, "vague"));
+                if (!isDiary(item)) {
+                    hits.putIfAbsent(item.getId(), toVO(item, null, "vague"));
+                }
             }
         }
 
@@ -227,6 +303,9 @@ public class VaultServiceImpl implements VaultService {
     @Transactional(readOnly = true)
     public VaultItemVO recall(UUID userId, Long itemId, String query) {
         VaultItem item = requireAlive(itemId, userId);
+        if (isDiary(item)) {
+            throw new BusinessException(ResultCode.RECORD_NOT_FOUND);
+        }
         String quote = null;
         if (item.getSourceChunkId() != null) {
             Chunk chunk = chunkMapper.selectById(item.getSourceChunkId());
@@ -323,7 +402,11 @@ public class VaultServiceImpl implements VaultService {
     @Override
     @Transactional(readOnly = true)
     public String requireName(UUID userId, Long itemId) {
-        return requireAlive(itemId, userId).getOriginalName();
+        VaultItem item = requireAlive(itemId, userId);
+        if (isDiary(item)) {
+            diaryImages.assertDeletable(userId, itemId);
+        }
+        return item.getOriginalName();
     }
 
     // ==================== 下载 / 预览 ====================
@@ -355,6 +438,10 @@ public class VaultServiceImpl implements VaultService {
     @Transactional
     public void delete(UUID userId, Long itemId) {
         VaultItem item = requireAlive(itemId, userId);
+        if (isDiary(item)) {
+            diaryImages.deleteUnbound(userId, itemId);
+            return;
+        }
         // 1. 级联清消化 chunks（FK ON DELETE CASCADE 也会兜底；此处显式删 + 记审计位）
         chunkMapper.delete(new LambdaQueryWrapper<Chunk>().eq(Chunk::getVaultItemId, itemId));
         // 2. 先记删除瞬间（deleted_at 审计位），再做物理删（避免 source_chunk_id FK 因级联顺序报错）
@@ -384,6 +471,11 @@ public class VaultServiceImpl implements VaultService {
     @Transactional
     public VaultItemVO update(UUID userId, Long itemId, String description, String category, Boolean paymentReceipt) {
         VaultItem item = requireAlive(itemId, userId);
+        if ((category != null && !category.isBlank()
+                && isDiary(item) != DiaryImageAssets.CATEGORY.equalsIgnoreCase(category.trim()))
+                || (isDiary(item) && Boolean.TRUE.equals(paymentReceipt))) {
+            throw new BusinessException(ResultCode.PARAM_ERROR, "日记图片不能改为其他分类或支付凭证");
+        }
         validatePaymentReceipt(item.getMime(), paymentReceipt);
         if (description != null) {
             if (description.length() > 500) {
@@ -441,6 +533,9 @@ public class VaultServiceImpl implements VaultService {
     @Transactional
     public VaultItemVO confirm(UUID userId, Long itemId, String key, String description, String category, Boolean paymentReceipt) {
         VaultItem item = requireAlive(itemId, userId);
+        if (isDiary(item) || (category != null && DiaryImageAssets.CATEGORY.equalsIgnoreCase(category.trim()))) {
+            throw new BusinessException(ResultCode.PARAM_ERROR, "日记图片仅供查看，不能进入 AI 检索");
+        }
         if (key != null && key.length() > 255) {
             throw new BusinessException(ResultCode.PARAM_ERROR, "文件名（key）最长 255 字");
         }
@@ -462,6 +557,10 @@ public class VaultServiceImpl implements VaultService {
         if (Boolean.TRUE.equals(paymentReceipt) && (mime == null || !mime.startsWith("image/"))) {
             throw new BusinessException(ResultCode.PARAM_ERROR, "支付凭证须为图片");
         }
+    }
+
+    private static boolean isDiary(VaultItem item) {
+        return DiaryImageAssets.CATEGORY.equals(item.getCategory());
     }
 
     // ==================== 内部工具 ====================
@@ -667,6 +766,11 @@ public class VaultServiceImpl implements VaultService {
                 .kind(kindOf(item.getMime()))
                 .category(item.getCategory())
                 .paymentReceipt(item.getPaymentReceipt())
+                .diaryImageId(isDiary(item) ? String.valueOf(item.getId()) : null)
+                .diaryRecordId(item.getDiaryRecordId())
+                .hasThumbnail(isDiary(item) ? true : null)
+                .diaryInDraft(isDiary(item) ? item.getDiaryProposalId() != null : null)
+                .diarySaved(isDiary(item) ? item.getDiarySavedAt() != null : null)
                 .description(item.getDescription())
                 .digestStatus(item.getDigestStatus())
                 .quotaUsedBytes(quotaUsed)

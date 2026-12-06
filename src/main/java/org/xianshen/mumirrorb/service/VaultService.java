@@ -25,10 +25,21 @@ public interface VaultService {
 
     VaultItemVO upload(UUID userId, MultipartFile file, String description, boolean paymentReceipt) throws java.io.IOException;
 
+    VaultItemVO uploadDiaryImage(UUID userId, MultipartFile file, MultipartFile thumbnail, String description)
+            throws java.io.IOException;
+
     /**
      * 资产列表（我的资产页，时间倒序；含配额）
      */
-    List<VaultItemVO> list(UUID userId, String typeFilter);
+    default List<VaultItemVO> list(UUID userId, String typeFilter) {
+        return list(userId, typeFilter, null);
+    }
+
+    List<VaultItemVO> list(UUID userId, String typeFilter, String category);
+
+    VaultItemVO detail(UUID userId, Long itemId);
+
+    DownloadResult thumbnail(UUID userId, Long itemId);
 
     /**
      * 下载本体（非图片类强制 attachment）；非本人/已删 → 4041

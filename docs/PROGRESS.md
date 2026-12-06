@@ -1,12 +1,16 @@
 # Mu-mirror-B 当前现状（唯一维护文档）
 
-> **最近更新于 2026-12-06**（日记固定分段重新分析）
+> **最近更新于 2026-12-06**（日记 Markdown 与图片）
 
 > 核对方式：逐项对照 `src/main/java`、`src/main/resources`、`src/test/java` 与当前工作树，**不沿用旧进度文档的结论**。
 > 维护约定：项目只维护这一份"当前真相"。其他文档要么是专题说明，要么是历史决策记录；与代码冲突时，以代码为准，并回来更新本文件。
 > 旧进度文档与 `docs/archive/HANDOVER-2026-09-06.md`不再作为进度依据。
 
 ---
+
+## 日记 Markdown 与图片（V27，2026-12-06）
+
+日记原始输入支持 Markdown 和私有图片。写作页面可压缩上传，并将原图和缩略图保存在记忆资产。仅保存的日记可继续编辑，AI 审核确认后正文和图片锁定。图片出现在原始输入与资产页，AI 分段、日报、画像和检索均按文字处理。删除已保存日记会让其索引失效并解除图片关联，图片可继续从资产页访问。接口及迁移见 [参考](REFERENCE.md)，界面见 [记录流程](../../Mu-mirror-F/docs/record-workflow.md)。
 
 ## 今日自律（2026-12-02）
 
@@ -167,8 +171,8 @@ Vue 3 前端（Mu-mirror-F）
   `mvnw.cmd spring-boot:run -Dspring-boot.run.profiles=dev`
 - dev 数据源：`jdbc:postgresql://localhost:5432/mu_mirror`，时区 `Asia/Shanghai`。
 - 旧 AI 服务默认 `127.0.0.1:10003`；Agent v2 默认 `localhost:10004`。
-- 新库执行 `src/main/resources/db/schema.sql`，基线到 V25。
-- 已有库按尚未执行的编号升级至 V25。连接、迁移与回退见 [本地环境](LOCAL-ENV.md) 和 [参考](REFERENCE.md)。
+- 新库执行 `src/main/resources/db/schema.sql`，基线到 V27。
+- 已有库按尚未执行的编号升级至 V27。连接、迁移与回退见 [本地环境](LOCAL-ENV.md) 和 [参考](REFERENCE.md)。
 
 **测试**
 
@@ -333,7 +337,7 @@ Python Agent 通过带 `security_barrier` 的 11 个 `mirror_ai` 视图读取数
 
 **迁移顺序**（已有库）：`v2` → `v3`（记录 AI 授权）→ `v4`（镜像归档/lineage）→ `v5`（异步片段向量化）→ `v6`（assistant actions）→ `v7`（待办直接操作）→ `v8`（记录记忆状态）→ `v9`（成长）→ `v10`（每日记忆）→ `v11`（Agent v2 视图/run/receipt）→ `v12`（塔罗）→ `v13`（plan→todo）→ `v14`（塔罗 v2）→ `v15`（模型连接档案）→ `v16`（成就基础）→ `v17`（成就行为与镀层）→ `v18`（选择性索引与只读 Agent 视图）。
 
-V18 之后依次执行 V19 账本、V20 周期和愿望、V21 AI 用量、V22 个人说明版本、V23 日报与聊天来源、V24 五维首次设置、V25 今日自律。新库从 `schema.sql` 初始化到 V25，包含 `vector` 和 `btree_gist`。`chunks.sql` 是早期建表脚本，已由 `schema.sql` 覆盖。
+V18 之后依次执行 V19 账本、V20 周期和愿望、V21 AI 用量、V22 个人说明版本、V23 日报与聊天来源、V24 五维首次设置、V25 今日自律、V26 支付凭证、V27 日记图片。新库从 `schema.sql` 初始化到 V27，包含 `vector` 和 `btree_gist`。`chunks.sql` 是早期建表脚本，已由 `schema.sql` 覆盖。
 
 ---
 

@@ -64,6 +64,11 @@ public class VaultItem {
     private String category;
     private Boolean paymentReceipt;
 
+    private Long diaryRecordId;
+    @TableField(typeHandler = UuidTypeHandler.class)
+    private UUID diaryProposalId;
+    private OffsetDateTime diarySavedAt;
+
     /** 一句话描述（用户提示 / LLM 自动命名，三层渐进 key） */
     @Schema(description = "描述", example = "RAG 方向毕设开题报告")
     private String description;

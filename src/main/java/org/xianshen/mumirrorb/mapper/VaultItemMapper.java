@@ -55,6 +55,7 @@ public interface VaultItemMapper extends BaseMapper<VaultItem> {
             SELECT * FROM vault_items
             WHERE user_id = #{userId}::uuid
               AND deleted_at IS NULL
+              AND category IS DISTINCT FROM 'diary'
               AND <foreach collection="patterns" item="p" open="(" separator=" OR " close=")">
                   original_name ILIKE #{p} OR description ILIKE #{p}
               </foreach>
@@ -79,7 +80,8 @@ public interface VaultItemMapper extends BaseMapper<VaultItem> {
         return selectList(new LambdaQueryWrapper<VaultItem>()
                 .eq(VaultItem::getUserId, userId)
                 .isNull(VaultItem::getDeletedAt)
-                .likeRight(VaultItem::getMime, typePrefix)
+                .and(q -> q.isNull(VaultItem::getCategory).or().ne(VaultItem::getCategory, "diary"))
+                .likeRight(typePrefix != null, VaultItem::getMime, typePrefix)
                 .ge(since != null, VaultItem::getCreatedAt, since)
                 .orderByDesc(VaultItem::getCreatedAt)
                 .last("LIMIT " + limit));

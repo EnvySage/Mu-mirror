@@ -174,7 +174,8 @@ class DailyChatSessionDatabaseTest {
     }
 
     @SpringBootConfiguration @EnableAutoConfiguration @MapperScan("org.xianshen.mumirrorb.mapper")
-    @Import({DailyChatSessionResolver.class, org.xianshen.mumirrorb.service.impl.ActionProposalServiceImpl.class})
+    @Import({DailyChatSessionResolver.class, org.xianshen.mumirrorb.service.impl.ActionProposalServiceImpl.class,
+            org.xianshen.mumirrorb.vault.DiaryImageAssets.class})
     static class TestApplication {
         @Bean ActionHandler memoryCandidateTestHandler() {
             return new ActionHandler() {

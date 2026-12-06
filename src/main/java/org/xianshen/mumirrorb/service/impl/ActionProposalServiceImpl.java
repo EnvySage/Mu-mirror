@@ -13,6 +13,8 @@ import org.xianshen.mumirrorb.pojo.DO.ActionProposal;
 import org.xianshen.mumirrorb.pojo.DTO.*;
 import org.xianshen.mumirrorb.pojo.VO.ActionProposalVO;
 import org.xianshen.mumirrorb.service.ActionProposalService;
+import org.xianshen.mumirrorb.vault.DiaryImageAssets;
+import org.xianshen.mumirrorb.vault.DiaryImageTokens;
 import java.time.OffsetDateTime;
 import java.util.*;
 
@@ -21,6 +23,7 @@ public class ActionProposalServiceImpl implements ActionProposalService {
     private final ActionProposalMapper mapper;
     private final Map<String, ActionHandler> handlers;
     private final ApplicationEventPublisher events;
+    @Autowired private DiaryImageAssets diaryImages;
     private static final ConfirmationPermit CONFIRMATION_PERMIT = new ConfirmationPermit();
 
     /** Only this enclosing service can construct a permit. It is never serialized or returned. */
@@ -101,6 +104,10 @@ public class ActionProposalServiceImpl implements ActionProposalService {
             if (winner == null) throw new IllegalStateException("Preparation conflict without durable card");
             return ActionProposalVO.from(winner);
         }
+        if (isDiaryDraft(proposal)) {
+            var ids = DiaryImageTokens.ids(proposal.getPayload().path("recordDraft").path("rawContent").asText(null));
+            if (!ids.isEmpty()) diaryImages.reserve(userId, proposal.getId(), diarySource(proposal), ids);
+        }
         if (asynchronous && events != null)
             events.publishEvent(new ActionPreparationRequestedEvent(userId, proposal.getId(), proposal.getVersion()));
         return ActionProposalVO.from(proposal);
@@ -114,6 +121,8 @@ public class ActionProposalServiceImpl implements ActionProposalService {
         pending(proposal, body.getExpectedVersion());
         payload(body.getPayload());
         ActionHandler handler = handler(proposal.getKind());
+        if (isDiaryDraft(proposal) && body.getPayload().has("diaryImageContent"))
+            return editDiaryImages(proposal, handler, body.getPayload().get("diaryImageContent"));
         if (handler instanceof RecordActionHandler record && body.getPayload().has("reanalyzeSegments"))
             return restartRecordPreparation(proposal, record, body.getPayload().get("reanalyzeSegments"));
         ready(proposal);
@@ -132,6 +141,46 @@ public class ActionProposalServiceImpl implements ActionProposalService {
         proposal.setPreview(preview);
         proposal.setTargetVersions(preview.get("targetVersions").deepCopy());
         save(proposal, version);
+        return ActionProposalVO.from(proposal);
+    }
+
+    private boolean isDiaryDraft(ActionProposal proposal) {
+        return Set.of("record.create", "record.organize").contains(proposal.getKind())
+                && proposal.getPayload().path("recordDraft").isObject();
+    }
+
+    private Long diarySource(ActionProposal proposal) {
+        JsonNode node = proposal.getPayload().path("recordDraft").path("sourceRecordId");
+        return node.isIntegralNumber() ? node.asLong() : null;
+    }
+
+    private ActionProposalVO editDiaryImages(ActionProposal proposal, ActionHandler handler, JsonNode editedContent) {
+        ready(proposal);
+        if (!editedContent.isTextual()) throw invalid("日记原始输入必须为文本");
+        String raw = editedContent.asText();
+        ObjectNode payload = proposal.getPayload().deepCopy();
+        ObjectNode draft = (ObjectNode) payload.get("recordDraft");
+        String previous = draft.path("rawContent").asText();
+        if (!DiaryImageTokens.sameText(previous, raw) || raw.isBlank() || raw.length() > 2000)
+            throw invalid("请在原始输入中只增删图片，正文请在分段区编辑");
+        if (previous.equals(raw)) return ActionProposalVO.from(proposal);
+
+        draft.put("rawContent", raw);
+        if (payload.has("rawContent")) payload.put("rawContent", raw);
+        if ("ONLY_SAVE".equals(draft.path("mode").asText())) draft.put("finalContent", raw);
+        JsonNode preview = preview(handler, proposal.getUserId(), proposal.getKind(), payload);
+        if (!proposal.getTargetVersions().equals(preview.path("targetVersions")))
+            throw new ActionConflictException("来源记录已变化，请查看最新记录", proposal);
+        JsonNode prepared = handler.persistedPayload(proposal.getKind(), payload, preview);
+        handler.validatePreparation(proposal.getKind(), prepared, preview);
+
+        proposal.setPayload(prepared);
+        proposal.setPreview(preview);
+        save(proposal, proposal.getVersion());
+        diaryImages.reserve(proposal.getUserId(), proposal.getId(), diarySource(proposal), DiaryImageTokens.ids(raw));
+        // A previous suggestion job cannot finish against the new proposal version.
+        if (events != null && isSuggestionPending(proposal))
+            events.publishEvent(new RecordSuggestionsRequestedEvent(proposal.getUserId(), proposal.getId(), proposal.getVersion()));
         return ActionProposalVO.from(proposal);
     }
 
@@ -202,6 +251,7 @@ public class ActionProposalServiceImpl implements ActionProposalService {
         int version = proposal.getVersion();
         proposal.setState("CANCELLED");
         save(proposal, version);
+        if (isDiaryDraft(proposal) && diaryImages != null) diaryImages.discard(userId, actionId);
         return ActionProposalVO.from(proposal);
     }
 

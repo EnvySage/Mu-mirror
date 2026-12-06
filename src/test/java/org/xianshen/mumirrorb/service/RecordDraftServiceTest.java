@@ -115,4 +115,37 @@ class RecordDraftServiceTest {
         assertEquals(input.getRawContent(), result.getSegments().get(0).getText());
         assertFalse(result.getSegments().get(0).isMemoryEnabled());
     }
+
+    @Test
+    void diaryCoreSendsOnlyTextAndPreservesTheImageInOriginalInput() {
+        var input = new RecordDraftDTO();
+        input.setRawContent("晚霞\n![相机里的照片](vault:42)\n回家");
+        input.setMode("AI_ASSISTED");
+        var text = "晚霞\n\n回家";
+        var result = org.xianshen.mumirrorb.grpc.gen.RecordProcessorProto.ClassifyResponse.newBuilder()
+                .addItems(org.xianshen.mumirrorb.grpc.gen.RecordProcessorProto.ClassifyItem.newBuilder().setContent(text))
+                .build();
+        when(ai.diaryCore(eq(userId), eq(text), anyBoolean(), anyString())).thenReturn(result);
+
+        var draft = drafts.prepareCore(userId, input);
+
+        verify(ai).diaryCore(eq(userId), eq(text), anyBoolean(), anyString());
+        assertEquals(input.getRawContent(), draft.getRawContent());
+        assertEquals(text, draft.getSegments().get(0).getText());
+        assertEquals("AI_ASSISTED", draft.getMode());
+    }
+
+    @Test
+    void imageOnlyDiaryCanBeSavedWithoutCallingTheModel() {
+        var input = new RecordDraftDTO();
+        input.setRawContent("![相机里的照片](vault:42)");
+        input.setMode("AI_ASSISTED");
+
+        var draft = drafts.prepareCore(userId, input);
+
+        verifyNoInteractions(ai);
+        assertEquals("ONLY_SAVE", draft.getMode());
+        assertEquals(input.getRawContent(), draft.getRawContent());
+    }
+
 }

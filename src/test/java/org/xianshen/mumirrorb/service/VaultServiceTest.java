@@ -20,10 +20,12 @@ import org.xianshen.mumirrorb.mapper.UserTermMapper;
 import org.xianshen.mumirrorb.mapper.VaultItemMapper;
 import org.xianshen.mumirrorb.pojo.DO.VaultItem;
 import org.xianshen.mumirrorb.service.impl.VaultServiceImpl;
+import org.xianshen.mumirrorb.vault.DiaryImageAssets;
 import org.xianshen.mumirrorb.vault.FileTypeDetector;
 import org.xianshen.mumirrorb.vault.VaultStorage;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.List;
 import java.util.UUID;
 
@@ -60,6 +62,8 @@ class VaultServiceTest {
     private VaultStorage storage;
     @Mock
     private AiGrpcClient aiGrpcClient;
+    @Mock
+    private DiaryImageAssets diaryImages;
 
     private VaultServiceImpl vaultService;
 
@@ -72,7 +76,7 @@ class VaultServiceTest {
         org.springframework.transaction.support.TransactionSynchronizationManager.initSynchronization();
         vaultService = new VaultServiceImpl(itemMapper, recordMapper, chunkMapper, termMapper,
                 storage, new VaultProperties(), aiGrpcClient,
-                org.mockito.Mockito.mock(org.xianshen.mumirrorb.service.impl.DigestService.class), null);
+                org.mockito.Mockito.mock(org.xianshen.mumirrorb.service.impl.DigestService.class), null, diaryImages);
         doReturn(0L).when(itemMapper).sumAliveBytes(USER_ID);
         doReturn(List.of()).when(itemMapper).selectAliveByUser(USER_ID);
         doReturn(null).when(itemMapper).selectOne(any());
@@ -86,6 +90,59 @@ class VaultServiceTest {
     }
 
     // ==================== magic bytes 白名单 ====================
+
+    @Test
+    void diaryAssetIsPrivateToTheVaultAndCannotBeRecalledByAi() {
+        var image = VaultItem.builder().id(42L).userId(USER_ID).category("diary")
+                .mime("image/webp").digestStatus("skipped").build();
+        doReturn(image).when(itemMapper).selectAliveById(42L, USER_ID);
+
+        assertThrows(BusinessException.class, () -> vaultService.recall(USER_ID, 42L));
+    }
+
+    @Test
+    void regularAssetCannotBeMovedIntoDiaryCategoryByEditingMetadata() {
+        var image = VaultItem.builder().id(42L).userId(USER_ID).category("note")
+                .mime("image/webp").digestStatus("pending").build();
+        doReturn(image).when(itemMapper).selectAliveById(42L, USER_ID);
+
+        assertThrows(BusinessException.class, () -> vaultService.update(USER_ID, 42L, null, "diary"));
+    }
+
+    @Test
+    void diaryUploadStoresBothPrivateVariantsWithoutSchedulingDigest() throws Exception {
+        org.mockito.Mockito.doAnswer(call -> {
+            call.<VaultItem>getArgument(0).setId(27L);
+            return 1;
+        }).when(itemMapper).insert(any(VaultItem.class));
+        byte[] webp = Base64.getDecoder().decode(
+                "UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoBAAEAAUAmJaQAA3AA/v02aAA=");
+        var full = new MockMultipartFile("file", "diary.webp", "image/webp", webp);
+        var thumb = new MockMultipartFile("thumbnail", "thumbnail.webp", "image/webp", webp);
+
+        var result = vaultService.uploadDiaryImage(USER_ID, full, thumb, null);
+
+        assertEquals("27", result.getDiaryImageId());
+        assertEquals("diary", result.getCategory());
+        assertEquals("skipped", result.getDigestStatus());
+        assertEquals(Long.valueOf(2L * webp.length), result.getQuotaUsedBytes());
+        assertTrue(org.springframework.transaction.support.TransactionSynchronizationManager.getSynchronizations().isEmpty());
+        verify(diaryImages).storeThumbnail(27L, webp);
+    }
+
+    @Test
+    void diaryImagesRejectMismatchedMimeOrAnOversizeThumbnail() {
+        byte[] webp = Base64.getDecoder().decode(
+                "UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoBAAEAAUAmJaQAA3AA/v02aAA=");
+        byte[] wide = Base64.getDecoder().decode(
+                "UklGRj4AAABXRUJQVlA4IDIAAAAQBACdASqRAQEAPm02mUmkIyKhIUgAgA2JaQAACfGjRo0aNGjRo0aLwAD++5zAAAAAAA==");
+        var full = new MockMultipartFile("file", "diary.webp", "image/webp", webp);
+        var badMime = new MockMultipartFile("thumbnail", "thumbnail.webp", "image/png", webp);
+        var badDimensions = new MockMultipartFile("thumbnail", "thumbnail.webp", "image/webp", wide);
+
+        assertThrows(BusinessException.class, () -> vaultService.uploadDiaryImage(USER_ID, full, badMime, null));
+        assertThrows(BusinessException.class, () -> vaultService.uploadDiaryImage(USER_ID, full, badDimensions, null));
+    }
 
     @Test
     void paymentReceiptUploadsPersistTheirClassification() throws Exception {

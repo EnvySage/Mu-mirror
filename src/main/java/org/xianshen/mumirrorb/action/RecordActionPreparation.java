@@ -18,6 +18,7 @@ import org.xianshen.mumirrorb.pojo.DTO.RecordDTO;
 import org.xianshen.mumirrorb.pojo.DTO.TodoResolutionDTO;
 import org.xianshen.mumirrorb.service.RecordDraftService;
 import org.xianshen.mumirrorb.service.RecordService;
+import org.xianshen.mumirrorb.vault.DiaryImageTokens;
 
 import java.time.OffsetDateTime;
 import java.nio.charset.StandardCharsets;
@@ -93,7 +94,7 @@ final class RecordActionPreparation {
                 throw owner.invalid("片段正文、记忆授权或索引设置格式无效");
             var segment = new RecordDraftDTO.Segment();
             segment.setDraftId(UUID.randomUUID());
-            segment.setText(edit.get("text").asText());
+            segment.setText(DiaryImageTokens.withoutImages(edit.get("text").asText()));
             segment.setMemoryEnabled(edit.get("memoryEnabled").asBoolean());
             segment.setEmbeddingEnabled(edit.get("embeddingEnabled").asBoolean());
             draft.getSegments().add(segment);
@@ -195,7 +196,7 @@ final class RecordActionPreparation {
             for (int i = 0; i < draft.getSegments().size(); i++)
                 if (!segments.path(i).has("memoryEnabled")) draft.getSegments().get(i).setMemoryEnabled(true);
         }
-        if (source != null && !Objects.equals(source.getContent(), draft.getRawContent()))
+        if (source != null && !DiaryImageTokens.sameText(source.getContent(), draft.getRawContent()))
             throw owner.invalid("整理候选原文与来源记录不一致");
         draft.setSourceRecordId(source == null ? null : source.getId());
         draft.setSourceRecordVersion(source == null ? null : owner.version(source));
@@ -223,6 +224,9 @@ final class RecordActionPreparation {
         boolean wasPrivate = originalPayload.path("privateInput").asBoolean(false)
                 || originalDraft.path("privateInput").asBoolean(false);
         JsonNode editedDraft = editedPayload.path("recordDraft");
+        if (!DiaryImageTokens.ids(originalDraft.path("rawContent").asText(null))
+                .equals(DiaryImageTokens.ids(editedDraft.path("rawContent").asText(null))))
+            throw owner.invalid("请通过原始输入修改日记图片");
         if (REANALYZING.equals(editedDraft.path("preparationStatus").asText()))
             throw owner.invalid("请通过重新分析提交当前片段");
         if (originalDraft.path("indexPolicyVersion").asInt(0) != editedDraft.path("indexPolicyVersion").asInt(0))
