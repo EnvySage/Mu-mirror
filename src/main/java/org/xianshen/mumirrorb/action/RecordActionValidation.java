@@ -134,7 +134,7 @@ final class RecordActionValidation {
         if (draft.getFinalContent() == null || draft.getFinalContent().isBlank() || draft.getFinalContent().length() > 2000)
             throw owner.invalid("最终正文不能为空且不能超过 2000 字");
         if (!Set.of("ONLY_SAVE", "AI_ASSISTED").contains(draft.getMode())) throw owner.invalid("记录模式非法");
-        if (!Set.of("READY", "SAVE_ONLY", "RUNNING").contains(draft.getPreparationStatus())) throw owner.invalid("候选准备状态非法");
+        if (!Set.of("READY", "SAVE_ONLY", "RUNNING", REANALYZING).contains(draft.getPreparationStatus())) throw owner.invalid("候选准备状态非法");
         if (draft.isPrivateInput() && !"ONLY_SAVE".equals(draft.getMode())) throw owner.invalid("私有输入只能以仅保存模式提交");
         if (draft.getAxesVersion() < 0 || draft.getGrowthSuggestions() == null || draft.getGrowthSuggestions().size() > 5)
             throw owner.invalid("成长建议格式无效");

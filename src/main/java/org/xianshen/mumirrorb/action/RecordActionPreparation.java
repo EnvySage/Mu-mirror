@@ -73,10 +73,46 @@ final class RecordActionPreparation {
 
 
 
+    public JsonNode beginReanalysis(UUID userId, String kind, ObjectNode payload, JsonNode edits) {
+        ensureOriginalPolicy(payload);
+        JsonNode previous = payload.path("recordDraft");
+        if (!"AI_ASSISTED".equals(previous.path("mode").asText())
+                || previous.path("privateInput").asBoolean() || payload.path("privateInput").asBoolean())
+            throw owner.invalid("只有 AI 整理候选可重新分析");
+        if (!edits.isArray() || edits.isEmpty() || edits.size() > 20)
+            throw owner.invalid("候选片段数量须为 1..20");
+
+        var draft = new RecordDraftDTO();
+        draft.setRawContent(previous.path("rawContent").asText(null));
+        draft.setMode("AI_ASSISTED");
+        draft.setIndexPolicyVersion(owner.recordMemoryProperties.indexPolicyVersion());
+        draft.setPreparationStatus(REANALYZING);
+        for (JsonNode edit : edits) {
+            if (!edit.path("text").isTextual() || !edit.path("memoryEnabled").isBoolean()
+                    || !edit.path("embeddingEnabled").isBoolean())
+                throw owner.invalid("片段正文、记忆授权或索引设置格式无效");
+            var segment = new RecordDraftDTO.Segment();
+            segment.setDraftId(UUID.randomUUID());
+            segment.setText(edit.get("text").asText());
+            segment.setMemoryEnabled(edit.get("memoryEnabled").asBoolean());
+            segment.setEmbeddingEnabled(edit.get("embeddingEnabled").asBoolean());
+            draft.getSegments().add(segment);
+        }
+        draft.setFinalContent(String.join("\n", draft.getSegments().stream().map(RecordDraftDTO.Segment::getText).toList()));
+        payload.remove("todoResolutions");
+        payload.set("recordDraft", owner.json.valueToTree(draft));
+        return validateAndPreview(userId, kind, payload);
+    }
+
     public JsonNode completePreparationPreview(UUID userId, String kind, JsonNode payload) {
         ensureOriginalPolicy(payload);
         ObjectNode sourcePayload = (ObjectNode) payload.deepCopy();
-        sourcePayload.remove("recordDraft");
+        JsonNode pending = sourcePayload.remove("recordDraft");
+        if (pending != null && REANALYZING.equals(pending.path("preparationStatus").asText())) {
+            var draft = owner.json.convertValue(pending, RecordDraftDTO.class);
+            owner.drafts.reanalyzeCore(userId, draft);
+            sourcePayload.set("recordDraft", owner.json.valueToTree(draft));
+        }
         JsonNode completed = validateAndPreview(userId, kind, sourcePayload, true);
         ensureOriginalPolicy(payload);
         return completed;
@@ -103,6 +139,8 @@ final class RecordActionPreparation {
 
     public JsonNode failedPreparationPreview(UUID userId, String kind, JsonNode payload, Exception error) {
         ensureOriginalPolicy(payload);
+        if (REANALYZING.equals(payload.path("recordDraft").path("preparationStatus").asText()))
+            throw new IllegalStateException("重新分析失败，保留用户编辑后的片段以便重试", error);
         ObjectNode sourcePayload = (ObjectNode) payload.deepCopy();
         sourcePayload.remove("recordDraft");
         sourcePayload.put("mode", "ONLY_SAVE");
@@ -185,6 +223,8 @@ final class RecordActionPreparation {
         boolean wasPrivate = originalPayload.path("privateInput").asBoolean(false)
                 || originalDraft.path("privateInput").asBoolean(false);
         JsonNode editedDraft = editedPayload.path("recordDraft");
+        if (REANALYZING.equals(editedDraft.path("preparationStatus").asText()))
+            throw owner.invalid("请通过重新分析提交当前片段");
         if (originalDraft.path("indexPolicyVersion").asInt(0) != editedDraft.path("indexPolicyVersion").asInt(0))
             throw new BusinessException(409, "候选索引策略由服务器生成，请重新准备候选");
         boolean remainsPrivate = editedPayload.path("privateInput").asBoolean(false) || editedDraft.path("privateInput").asBoolean(false);

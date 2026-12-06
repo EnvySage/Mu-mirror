@@ -16,6 +16,7 @@ import org.xianshen.mumirrorb.action.RecordActionHandler;
 import org.xianshen.mumirrorb.mapper.ActionProposalMapper;
 import org.xianshen.mumirrorb.pojo.DO.ActionProposal;
 import org.xianshen.mumirrorb.pojo.DTO.ActionConfirmDTO;
+import org.xianshen.mumirrorb.pojo.DTO.ActionEditDTO;
 import org.xianshen.mumirrorb.pojo.DTO.ActionPrepareDTO;
 import org.xianshen.mumirrorb.pojo.DTO.RecordDraftDTO;
 import org.xianshen.mumirrorb.service.impl.RecordDraftServiceImpl;
@@ -29,6 +30,66 @@ import static org.mockito.Mockito.*;
 class RecordActionHandlerTest {
     private final UUID userId = UUID.randomUUID();
     private final ObjectMapper json = new ObjectMapper();
+
+    @Test
+    void reanalysisReusesCandidateAndDiscardsLateWorkFromItsPreviousVersion() {
+        var drafts = mock(RecordDraftService.class);
+        var records = mock(RecordService.class);
+        var actions = mock(ActionProposalMapper.class);
+        var handler = new RecordActionHandler(drafts, records, mock(RecordMapper.class), mock(ChunkMapper.class),
+                json, mock(SettingsService.class));
+        var service = new ActionProposalServiceImpl(actions, java.util.List.of(handler));
+        var current = new ActionProposal();
+        var id = UUID.randomUUID();
+        current.setId(id);
+        current.setUserId(userId);
+        current.setKind("record.create");
+        current.setVersion(3);
+        current.setState("PENDING");
+        current.setPreparationStatus("READY");
+        current.setTargetVersions(json.createObjectNode());
+        var initial = json.createObjectNode().put("rawContent", "原来分了三段。");
+        initial.putObject("recordDraft").put("mode", "AI_ASSISTED").put("rawContent", "原来分了三段。");
+        initial.putArray("todoResolutions").addObject().put("todoId", 12);
+        current.setPayload(initial);
+        when(actions.lockOwned(userId, id)).thenReturn(current);
+        when(actions.findOwned(userId, id)).thenReturn(current);
+        when(actions.save(eq(current), anyInt())).thenReturn(1);
+
+        var edit = json.createObjectNode();
+        var segments = edit.putArray("reanalyzeSegments");
+        segments.addObject().put("text", "第一段").put("memoryEnabled", true).put("embeddingEnabled", true);
+        segments.addObject().put("text", "第二段\n第三段").put("memoryEnabled", false).put("embeddingEnabled", true);
+        var running = service.edit(userId, id, new ActionEditDTO(3, edit));
+
+        assertEquals(id, running.getId());
+        assertEquals(4, running.getVersion());
+        assertEquals("RUNNING", running.getPreparationStatus());
+        assertFalse(running.getPayload().has("todoResolutions"));
+        assertEquals("原来分了三段。", running.getPayload().path("recordDraft").path("rawContent").asText());
+        assertThrows(BusinessException.class, () -> service.confirm(userId, id, new ActionConfirmDTO(4, "too-early")));
+        service.completePreparation(userId, id, 3);
+        verifyNoInteractions(drafts);
+        doThrow(new IllegalStateException("model timeout")).doAnswer(call -> {
+            var draft = call.<RecordDraftDTO>getArgument(1);
+            assertEquals(java.util.List.of("第一段", "第二段\n第三段"),
+                    draft.getSegments().stream().map(RecordDraftDTO.Segment::getText).toList());
+            assertFalse(draft.getSegments().get(1).isMemoryEnabled());
+            draft.setPreparationStatus("READY");
+            draft.getSegments().get(1).setTitle("从两段信息生成的新标题");
+            return null;
+        }).when(drafts).reanalyzeCore(eq(userId), any());
+        service.completePreparation(userId, id, 4);
+        assertEquals("FAILED", current.getPreparationStatus());
+        assertEquals("第二段\n第三段", current.getPayload().path("recordDraft").path("segments").get(1).path("text").asText());
+        assertThrows(BusinessException.class, () -> service.confirm(userId, id, new ActionConfirmDTO(5, "while-failed")));
+        assertEquals("RUNNING", service.edit(userId, id, new ActionEditDTO(5, edit)).getPreparationStatus());
+        service.completePreparation(userId, id, 6);
+        assertEquals("READY", current.getPreparationStatus());
+        assertEquals(7, current.getVersion());
+        assertEquals("从两段信息生成的新标题", current.getPayload().path("recordDraft").path("segments").get(1).path("title").asText());
+        verifyNoInteractions(records);
+    }
 
     @Test
     void reviewedVersionOneWithoutMemoryCannotBeReorganizedIntoAnEditableLegacyRecord() {

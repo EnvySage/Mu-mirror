@@ -36,6 +36,7 @@ public class RecordActionHandler implements ActionHandler {
 
 
     protected static final Set<String> KINDS = Set.of("record.create", "record.organize", "record.delete");
+    static final String REANALYZING = "REANALYZING";
     protected static final Set<String> ALLOWED_FIELDS = Set.of("rawContent", "mode", "privateInput", "sourceRecordId",
             "sourceRecordVersion", "recordDraft", "todoResolutions", "correctionOfRecordId");
     protected final RecordDraftService drafts;
@@ -68,6 +69,10 @@ public class RecordActionHandler implements ActionHandler {
     @Override
     public JsonNode completePreparationPreview(UUID userId, String kind, JsonNode payload) {
         return recordActionPreparation.completePreparationPreview(userId, kind, payload);
+    }
+
+    public JsonNode beginReanalysis(UUID userId, String kind, ObjectNode payload, JsonNode segments) {
+        return recordActionPreparation.beginReanalysis(userId, kind, payload, segments);
     }
 
     public JsonNode suggestionsPreview(UUID userId, String kind, JsonNode payload) {

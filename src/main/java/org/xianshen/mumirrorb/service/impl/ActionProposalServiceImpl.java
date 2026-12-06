@@ -112,9 +112,12 @@ public class ActionProposalServiceImpl implements ActionProposalService {
         ActionProposal proposal = owned(userId, actionId, true);
         if (body == null) throw invalid("缺少修改内容");
         pending(proposal, body.getExpectedVersion());
-        ready(proposal);
         payload(body.getPayload());
-        handler(proposal.getKind()).validateEdit(proposal.getKind(), proposal.getPayload(), body.getPayload());
+        ActionHandler handler = handler(proposal.getKind());
+        if (handler instanceof RecordActionHandler record && body.getPayload().has("reanalyzeSegments"))
+            return restartRecordPreparation(proposal, record, body.getPayload().get("reanalyzeSegments"));
+        ready(proposal);
+        handler.validateEdit(proposal.getKind(), proposal.getPayload(), body.getPayload());
         JsonNode edited = body.getPayload().deepCopy();
         if (handler(proposal.getKind()) instanceof RecordActionHandler
                 && edited.path("recordDraft") instanceof ObjectNode draft) {
@@ -129,6 +132,26 @@ public class ActionProposalServiceImpl implements ActionProposalService {
         proposal.setPreview(preview);
         proposal.setTargetVersions(preview.get("targetVersions").deepCopy());
         save(proposal, version);
+        return ActionProposalVO.from(proposal);
+    }
+
+    private ActionProposalVO restartRecordPreparation(ActionProposal proposal, RecordActionHandler handler, JsonNode segments) {
+        if (!Set.of("READY", "FAILED").contains(proposal.getPreparationStatus())) ready(proposal);
+        String kind = proposal.getKind();
+        UUID userId = proposal.getUserId();
+        ObjectNode payload = proposal.getPayload().deepCopy();
+        JsonNode preview = preparationPreview(handler.beginReanalysis(userId, kind, payload, segments));
+        if (!proposal.getTargetVersions().equals(preview.path("targetVersions")))
+            throw new ActionConflictException("来源记录已变化，请查看最新记录", proposal);
+        JsonNode prepared = handler.persistedPayload(kind, payload, preview);
+        handler.validatePreparation(kind, prepared, preview);
+        proposal.setPayload(prepared);
+        proposal.setPreview(preview);
+        proposal.setPreparationStatus("RUNNING");
+        proposal.setErrorCode(null);
+        save(proposal, proposal.getVersion());
+        if (events != null)
+            events.publishEvent(new ActionPreparationRequestedEvent(userId, proposal.getId(), proposal.getVersion()));
         return ActionProposalVO.from(proposal);
     }
 

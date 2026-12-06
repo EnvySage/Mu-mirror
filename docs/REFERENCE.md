@@ -83,6 +83,8 @@ credits 为 `{channelKey,channelName,unit,amount}` 数组，amount 始终是十�
 | `AchievementController` | `/achievements` | `GET /`、`GET /pending`、`POST /acknowledge`、`GET/PUT /showcase`、`POST /activity` |
 | `AgentCommandController` | `/internal/agent/commands` | `POST /create-record`、`GET /receipts/{callId}`（内部服务令牌 + HMAC，不是普通 JWT 接口） |
 
+待审核的 AI 日记通过 `PATCH /assistant/actions/{id}` 提交 `expectedVersion` 和 `payload.reanalyzeSegments`，按当前顺序包含每个片段的 `text`、`memoryEnabled` 和 `embeddingEnabled`。同一候选升版并进入 `RUNNING`，编辑后的片段保存在候选里。分析完成后进入 `READY`。失败进入 `FAILED`，仍处于待确认状态，可以用最新版本重新提交。后台结果按版本写入，确认保存仍走原确认接口。部署时 Java、Python 和前端需要配套更新。
+
 聊天明确谈到塔罗或表达情绪时，可附带当前账号上海自然日内最近抽取的每日牌或问题牌。明确点名每日牌或问题牌时，仅查找对应类型。闲聊中同一会话每天最多提供一次牌面，可要求停止或恢复主动提及。聊天上下文只带牌名、正逆位、目录牌义及抽牌标识和时间，问题与解读正文仍通过塔罗接口读取。
 
 ---

@@ -43,6 +43,29 @@ public class RecordDraftServiceImpl implements RecordDraftService {
         return prepare(userId, input, true);
     }
 
+    @Override
+    public void reanalyzeCore(UUID userId, RecordDraftDTO draft) {
+        var requested = draft.getSegments();
+        var texts = requested.stream().map(RecordDraftDTO.Segment::getText).toList();
+        var response = aiGrpcClient.diaryLockedCore(userId, texts);
+        if (response.getSkip() || !texts.equals(response.getItemsList().stream()
+                .map(RecordProcessorProto.ClassifyItem::getContent).toList()))
+            throw new IllegalStateException("分析结果与已确认的片段不一致");
+        var analyzed = new ArrayList<RecordDraftDTO.Segment>();
+        for (int i = 0; i < requested.size(); i++) {
+            var source = requested.get(i);
+            var segment = segment(response.getItems(i), source.getText());
+            segment.setDraftId(source.getDraftId());
+            segment.setMemoryEnabled(source.isMemoryEnabled());
+            segment.setEmbeddingEnabled(source.getEmbeddingEnabled());
+            segment.setTodoEnabled(false);
+            analyzed.add(segment);
+        }
+        draft.setSegments(analyzed);
+        draft.setPreparationStatus("READY");
+        draft.setSuggestionStatus("PENDING");
+    }
+
     private RecordDraftDTO prepare(UUID userId, RecordDraftDTO input, boolean core) {
         if (userId == null || input == null) throw new IllegalArgumentException("缺少用户或记录候选");
         String raw = input.getRawContent();

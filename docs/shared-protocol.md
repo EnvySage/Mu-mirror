@@ -11,6 +11,9 @@
 | `AgentRunRequest` | `discipline_read_grant = 20` | Java 随当前 Graph run 发送短期单日自律命令授权。Python 用于具名 Java 读取命令。旧字段号沿用。 |
 
 ## 当前契约基线（设计文档 7.1）
+
+日记固定分段分析复用 `Classify` 的 `prepared_segments`，以 `review_phase=locked_core` 请求和响应。Python 校验模型返回的片段编号与输入顺序一致，使用请求正文构建结果。Java 再核对返回正文列表，之后启动原有建议阶段。字段号沿用现有定义。
+
 | Proto | 服务 | RPC | 状态 |
 |-------|------|-----|------|
 | common.proto | — | MoodType 13 / ContentType 8 / TaskStatus 3 / AiProtocol 2、LlmConfig、EmbeddingConfig、GlossaryTerm、ChunkDTO（词典轮 2026-09-05/06） | 双方一致（B 侧已对齐字段号并编译） |

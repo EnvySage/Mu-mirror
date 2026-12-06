@@ -342,6 +342,10 @@ public class AiGrpcClient {
                 .setContent(raw).setSingle(single).setReferenceDate(date));
     }
 
+    public RecordProcessorProto.ClassifyResponse diaryLockedCore(UUID userId, List<String> segments) {
+        return diaryReview(userId, "locked_core", baseDiaryReview(userId).addAllPreparedSegments(segments));
+    }
+
     public RecordProcessorProto.ClassifyResponse diarySuggestions(UUID userId, List<String> segments) {
         var growth = growthContext(userId);
         var todos = todoHintTerms(userId);
