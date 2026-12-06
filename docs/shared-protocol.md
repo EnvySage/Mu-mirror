@@ -14,6 +14,10 @@
 
 日记固定分段分析复用 `Classify` 的 `prepared_segments`，以 `review_phase=locked_core` 请求和响应。Python 校验模型返回的片段编号与输入顺序一致，使用请求正文构建结果。Java 再核对返回正文列表，之后启动原有建议阶段。字段号沿用现有定义。
 
+`AgentRunRequest.quick_action`（字段 21）由聊天请求的 `quickAction` 透传，值为 `record`、`ledger` 或 `discipline`。它只标记前端入口，不授予任何写入权限；记录和记账仍生成待确认卡，自律由 AI 读当天清单后调用 `apply_discipline_completion` 直接批量写入，Java 复核标题与版本。旧客户端省略该字段时行为不变。
+
+`prepare_action` 的 args 支持保留键 `_followUp`（≤80 字）。它不进入任何工具参数：Java 在执行前剥离，并把文本附在操作卡摘要后面，用于“一句话两个动作”时的第二件事追问。下一轮由意图根据历史决定是否执行被追问的动作，不持久化额外状态。
+
 | Proto | 服务 | RPC | 状态 |
 |-------|------|-----|------|
 | common.proto | — | MoodType 13 / ContentType 8 / TaskStatus 3 / AiProtocol 2、LlmConfig、EmbeddingConfig、GlossaryTerm、ChunkDTO（词典轮 2026-09-05/06） | 双方一致（B 侧已对齐字段号并编译） |

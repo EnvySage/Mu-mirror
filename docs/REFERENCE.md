@@ -18,6 +18,8 @@
 
 明细含稳定任务 `id`、当日标题、重复类型、状态、完成时间和版本。今天跳过的项从分母移除。每天项的未来调整从次日生效，保留当日状态。历史清单随北京时间换日立即只读，即使归档尚未运行，也能从当时生效的版本读取。
 
+对话里的自律入口走 `apply_discipline_completion` 工具：AI 先读取当天清单，按用户描述选中一个或多个标题，Java 核对标题、重复类型和版本后在一个事务里批量写入，不生成待确认卡。工具只接受当天清单里的标题，上限 50 项，跨零点或版本冲突整批拒绝。写成功的回复带 `disciplineCard` 标记（日期、变更项），前端据此显示可交互的今日清单卡；卡片只在当天渲染，其他页面修改靠当天清单接口和自律 revision 同步。
+
 新库执行 `schema.sql`。V24 库先确认 PostgreSQL 提供 `btree_gist`，用迁移账号在事务中执行 `migration-v25-daily-discipline.sql`。发布脚本将 V25 接在 V24 后。应用启动和现有北京时间 01:00 触发后，归档在独立线程按批补齐历史，保留已有勾选及跳过明细。失败批可在下次启动或夜间补跑。验证仅使用可丢弃 PostgreSQL 库，与旧浏览器联调库分离。
 
 Graph 通过短期签名授权调用 `GET /internal/agent/commands/discipline-day/{date}?runId=…`。Java 核对当前运行、账号、会话和命令范围，返回单日状态和标题。Java 需配置 `MIRROR_AGENT_COMMAND_HMAC_KEY`（至少 32 字节），AI 需配置指向该 Java 实例的 `MIRROR_AGENT_COMMAND_BASE_URL`。聊天提议 `discipline.set_completion` 复用现有操作卡确认与取消接口。提议时按用户本轮原文定位当天任务，确认时校验卡片日期和任务版本。

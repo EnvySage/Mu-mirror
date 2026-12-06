@@ -216,6 +216,7 @@ final class AgentRunCompletion {
         payload.put("fallback", assistant != null && Boolean.TRUE.equals(assistant.getIsFallback()));
         payload.put("created_records", assistant == null || assistant.getCreatedRecords() == null
                 ? List.of() : assistant.getCreatedRecords());
+        if (assistant != null && assistant.getToolsUsed() != null) payload.put("tools_used", assistant.getToolsUsed());
         if (run.getStopReason() != null) payload.put("stop_reason", run.getStopReason());
         if (run.getErrorCode() != null) payload.put("error_code", run.getErrorCode());
         owner.sendEvent(emitter, "done", payload);

@@ -115,8 +115,9 @@ public class AgentRunService {
     }
 
     protected StartRunResult acceptInTransaction(UUID userId, UUID requestId, UUID externalSessionId,
-                                               String question, String requestHash) {
-        return agentRunRequests.acceptInTransaction(userId, requestId, externalSessionId, question, requestHash);
+                                               String question, String requestHash, String quickAction) {
+        return agentRunRequests.acceptInTransaction(userId, requestId, externalSessionId, question, requestHash,
+                quickAction);
     }
 
     protected StartRunResult existingRequest(AgentRun existing, String requestHash) {

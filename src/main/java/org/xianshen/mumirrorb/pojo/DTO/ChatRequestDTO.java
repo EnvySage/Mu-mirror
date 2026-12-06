@@ -31,4 +31,8 @@ public class ChatRequestDTO {
 
     @Schema(description = "客户端请求幂等ID；重连/重试沿用，用户主动再次提问需生成新值")
     private UUID requestId;
+
+    /** Frontend quick entry: record | ledger | discipline. */
+    @Schema(description = "快捷入口模式（可空）", example = "discipline")
+    private String quickAction;
 }

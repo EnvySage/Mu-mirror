@@ -59,11 +59,12 @@ final class AgentRunRequests {
         dto.setRequestId(requestId);
         UUID externalSessionId = dto.getSessionId();
         String question = dto.getQuestion();
+        String quickAction = dto.getQuickAction() == null ? "" : dto.getQuickAction().trim();
         String requestHash = owner.sha256(question.length() + ":" + question + ":"
-                + (externalSessionId == null ? "<null>" : externalSessionId));
+                + (externalSessionId == null ? "<null>" : externalSessionId) + ":" + quickAction);
         try {
             StartRunResult result = owner.transactions.execute(status -> owner.acceptInTransaction(
-                    userId, requestId, externalSessionId, question, requestHash));
+                    userId, requestId, externalSessionId, question, requestHash, quickAction));
             if (result != null && result.created()) {
                 owner.lifecycle.startLease(result.run().getRunId(), () -> owner.onLeaseLost(result.run().getRunId()));
             }
@@ -81,7 +82,7 @@ final class AgentRunRequests {
 
 
     protected StartRunResult acceptInTransaction(UUID userId, UUID requestId, UUID externalSessionId,
-                                               String question, String requestHash) {
+                                               String question, String requestHash, String quickAction) {
         AgentRun existing = owner.runMapper.findByClientRequestId(userId, requestId);
         if (existing != null) return owner.existingRequest(existing, requestHash);
 
@@ -110,7 +111,7 @@ final class AgentRunRequests {
         if (owner.tarotChatContext != null) assistantContext = owner.tarotChatContext.attach(userId, session.getId(), runId, question, assistantContext, false);
         ChatInvocation invocation = new ChatInvocation(userId, session.getId(), runId,
                 requestId, userMessage.getId(), question, run.getEngine(), assistantContext,
-                owner.contextSourceMessageIds(assistantContext));
+                owner.contextSourceMessageIds(assistantContext), quickAction);
         return new StartRunResult(run, invocation, true);
     }
 

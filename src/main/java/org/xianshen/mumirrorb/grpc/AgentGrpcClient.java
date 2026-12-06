@@ -60,6 +60,7 @@ public class AgentGrpcClient {
                 .setSessionId(invocation.sessionId().toString())
                 .setUserMessageId(invocation.userMessageId())
                 .setQuestion(invocation.question())
+                .setQuickAction(invocation.quickAction())
                 .setAssistantContext(invocation.assistantContext())
                 .setLlmConfig(llm)
                 .setEmbeddingConfig(embedding)

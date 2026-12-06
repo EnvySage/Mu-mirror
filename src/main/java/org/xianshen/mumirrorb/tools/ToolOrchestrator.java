@@ -49,8 +49,10 @@ public class ToolOrchestrator {
         }
         ToolExecutor executor = registry.get(toolName)
                 .orElseThrow(() -> new IllegalArgumentException("Unknown prepare tool"));
-        if (executor.effect() != ToolEffect.PREPARE_WRITE || !toolName.startsWith("prepare_")) {
-            throw new IllegalArgumentException("Only confirmation-card tools are allowed here");
+        if (executor.effect() != ToolEffect.PREPARE_WRITE
+                || !(toolName.startsWith("prepare_")
+                     || org.xianshen.mumirrorb.discipline.ApplyDisciplineCompletionTool.NAME.equals(toolName))) {
+            throw new IllegalArgumentException("Only confirmation-card or direct discipline tools are allowed here");
         }
         Map<String, Object> args = parseArgs(argsJson);
         return executeAllowed(executor, userId, sessionId, sourceMessageId, args);

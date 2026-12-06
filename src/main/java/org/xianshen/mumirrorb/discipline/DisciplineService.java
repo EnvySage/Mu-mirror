@@ -101,6 +101,24 @@ public class DisciplineService {
         return item(user, date, id);
     }
 
+    /** Applies one batch of completion changes atomically; all-or-nothing. */
+    @Transactional
+    public Day applyCompletions(UUID user, LocalDate date, List<BatchTarget> targets) {
+        if (targets == null || targets.isEmpty() || targets.size() > 50)
+            throw new BusinessException(400, "批量勾选参数无效");
+        lock(user);
+        OffsetDateTime now = clock.get();
+        requireToday(today(now), date);
+        for (BatchTarget target : targets) {
+            Item item = item(user, date, target.id());
+            requireVersion(item, target.expectedVersion());
+            if (item.completed() != target.completed()) {
+                save(user, date, item, item.title(), target.completed() ? now : null, false);
+            }
+        }
+        return day(user, date.toString());
+    }
+
     private Item setCompletion(UUID user, LocalDate date, UUID id, Boolean completed, Long expectedVersion,
                                boolean allowMatchingReplay) {
         if (completed == null || expectedVersion == null || expectedVersion < 1)
@@ -178,6 +196,7 @@ public class DisciplineService {
     public record Create(String title, Repeat repeat, LocalDate date) {}
     public record Change(Scope scope, Operation operation, String title, Long expectedVersion, Boolean confirmReset) {}
     public record Completion(Boolean completed, Long expectedVersion) {}
+    public record BatchTarget(UUID id, boolean completed, long expectedVersion) {}
     public record Day(LocalDate date, LocalDate today, boolean editable, long completed, int total, List<Item> items) {}
     public record DaySummary(LocalDate date, long completed, int total) {}
     public record Brief(LocalDate start, LocalDate end, LocalDate today, List<DaySummary> days) {}

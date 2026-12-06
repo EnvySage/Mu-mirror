@@ -60,6 +60,7 @@ public class AgentEventAdapter {
     private boolean prepareActionReceived;
     private String prepareActionOutcome = "action_prepared";
     private String prepareActionReply = "";
+    private String prepareActionFollowUp = "";
     private String route = "";
     private ChatFinalResult result;
 
@@ -164,18 +165,29 @@ public class AgentEventAdapter {
         }
         String callId = action.getCallId();
         String tool = action.getTool();
-        if (callId.isBlank() || callId.length() > 128 || !tool.startsWith("prepare_")
+        if (callId.isBlank() || callId.length() > 128
+                || !(tool.startsWith("prepare_") || org.xianshen.mumirrorb.discipline.ApplyDisciplineCompletionTool.NAME.equals(tool))
                 || !toolCallIds.add(callId) || action.getArgsJson().isBlank()
                 || action.getArgsJson().length() > 12_000) {
             throw new AgentProtocolException("Prepare action identity is invalid or duplicated");
         }
         prepareActionReceived = true;
         Map<String, Object> args = parseArgs(action.getArgsJson());
+        Object followUpValue = args.remove("_followUp");
+        if (followUpValue instanceof String text && !text.isBlank()) {
+            prepareActionFollowUp = text.length() > 80 ? text.substring(0, 80) : text;
+        }
+        String toolArgsJson;
+        try {
+            toolArgsJson = objectMapper.writeValueAsString(args);
+        } catch (Exception error) {
+            throw new AgentProtocolException("Prepare action arguments are invalid", error);
+        }
         long started = System.currentTimeMillis();
         ToolExecutionResult result;
         try {
             result = toolOrchestrator.prepareAgentAction(invocation.userId(), invocation.sessionId(),
-                    invocation.userMessageId(), tool, action.getArgsJson());
+                    invocation.userMessageId(), tool, toolArgsJson);
         } catch (Exception error) {
             auditService.record(invocation.userId(), invocation.sessionId(), invocation.runId(), callId,
                     run.getEngine(), tool, args, "prepare failed: " + error.getMessage(), false,
@@ -192,6 +204,18 @@ public class AgentEventAdapter {
         item.put("summary", result.getSummary());
         item.put("success", result.isSuccess());
         toolsUsed.add(item);
+        if (org.xianshen.mumirrorb.discipline.ApplyDisciplineCompletionTool.NAME.equals(tool)) {
+            JsonNode payload = objectMapper.valueToTree(result.getPayload());
+            JsonNode card = payload.path("disciplineCard");
+            if (card.isObject()) {
+                item.put("card", "discipline");
+                item.put("date", card.path("date").asText());
+                item.put("changed", objectMapper.convertValue(card.path("changed"), List.class));
+            }
+            prepareActionReply = withFollowUp(result.getSummary());
+            prepareActionOutcome = result.isSuccess() ? "discipline_applied" : "discipline_rejected";
+            return;
+        }
         if (!result.isSuccess()) {
             throw new AgentProtocolException("Agent action preparation was rejected");
         }
@@ -201,7 +225,7 @@ public class AgentEventAdapter {
         if ("action_failed".equals(reply.outcome())) {
             throw new AgentProtocolException("Prepare tool returned no usable card or target selection");
         }
-        prepareActionReply = reply.text();
+        prepareActionReply = withFollowUp(reply.text());
         prepareActionOutcome = reply.outcome();
         JsonNode proposal = payload.path("proposal");
         if (proposal.isObject()) {
@@ -213,6 +237,12 @@ public class AgentEventAdapter {
             return;
         }
         throw new AgentProtocolException("Prepare tool returned no proposal or target selection");
+    }
+
+    private String withFollowUp(String text) {
+        String base = text == null ? "" : text;
+        if (prepareActionFollowUp.isBlank()) return base;
+        return base.isBlank() ? prepareActionFollowUp : base + "\n" + prepareActionFollowUp;
     }
 
     private void onCompleted(AgentProto.AgentCompleted completed) {
