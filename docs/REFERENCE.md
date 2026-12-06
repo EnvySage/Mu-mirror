@@ -27,7 +27,7 @@ Graph 通过短期签名授权调用 `GET /internal/agent/commands/discipline-da
 - 今日会话和历史详情的 `messages` 按持久化消息 ID 升序返回。消息时间用于展示，即使时间相同或数据库时间与写入顺序不一致也按消息序号回放。
 - `MIRROR_DIARY_RECALL_POLICY=baseline|evidence` 在 AI 端切换 Graph 读策略，默认 `baseline`。Java 的授权复核及写入确认继续生效。诊断配置及 REST 路径见「日记回忆开发诊断」。
 - `GET /glossary/revisions` 返回当前用户尚有效、来源仍可读且版本仍匹配的待审操作卡。确认和忽略复用 `/assistant/actions/{id}/confirm` 和 `/assistant/actions/{id}/cancel`。卡片有效七天。确认时重新核对词条版本、来源及其正文版本。旧词条来源无法核实时留在管理页，用户可手动编辑确认。版本历史从迁移或创建时开始，沿用当前来源权限。
-- 日报使用具备当前授权的确认稿，保存实际采用的片段 ID 和正文版本。只有一个片段且不超过 160 个 Unicode 码点时直接保留该片段。其余通过日报专用提示生成，模型输出含追问时保留原有日报。依赖失效后隐藏日报，可用有效来源重新生成。有依据的日记出处在重放时按当前授权复核。
+- 日报使用具备当前授权的确认稿，保存实际采用的片段 ID 和正文版本。只有一个片段且不超过 160 个 Unicode 码点时直接保留该片段。其余通过日报专用提示生成，模型输出含追问时保留原有日报。依赖失效后隐藏日报，可用有效来源重新生成。有依据的日记出处在重放时按当前授权复核。确认保存记录后，若记录归属早于今天，异步重生成那天的日报；今天归属的记录交给次日 01:00 的定时任务。
 - V21 库按顺序执行 `migration-v22-personal-statements.sql`、`migration-v23-diary-report-lineage.sql`，新库执行 `schema.sql`。发布脚本在首次升级时停止旧服务并在一个事务中应用 V22/V23。新产物探活失败时，只能自动回到兼容 V23 的产物。回退读策略使用 AI 开关并保留数据库迁移。测试库可以执行 `src/test/resources/db/diary-memory-rollout.sql` 核验版本门禁、编辑重授权、资料撤权与历史遗忘。
 
 ## AI 用量（V21）

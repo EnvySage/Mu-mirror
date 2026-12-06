@@ -75,6 +75,19 @@ public class AsyncConfig {
         return diaryExecutor("record-advice-", new ThreadPoolExecutor.AbortPolicy());
     }
 
+    /** Serialized daily-summary refresh after a record is confirmed. */
+    @Bean("diarySummaryExecutor")
+    public ThreadPoolTaskExecutor diarySummaryExecutor() {
+        ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+        executor.setCorePoolSize(1);
+        executor.setMaxPoolSize(1);
+        executor.setQueueCapacity(16);
+        executor.setThreadNamePrefix("diary-summary-");
+        executor.setRejectedExecutionHandler(new ThreadPoolExecutor.CallerRunsPolicy());
+        executor.initialize();
+        return executor;
+    }
+
     private static ThreadPoolTaskExecutor diaryExecutor(String prefix, java.util.concurrent.RejectedExecutionHandler rejection) {
         ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
         executor.setCorePoolSize(2);

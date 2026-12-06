@@ -3,6 +3,7 @@ package org.xianshen.mumirrorb.action;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.xianshen.mumirrorb.pojo.DO.ActionProposal;
 import org.xianshen.mumirrorb.service.impl.ActionProposalServiceImpl;
+import java.time.OffsetDateTime;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -14,6 +15,7 @@ public final class AuthorizedAction {
     private final JsonNode payload;
     private final JsonNode targetVersions;
     private final int executionVersion;
+    private final OffsetDateTime createdAt;
 
     private AuthorizedAction(ActionProposal p) {
         actionId = p.getId();
@@ -22,6 +24,7 @@ public final class AuthorizedAction {
         payload = p.getPayload().deepCopy();
         targetVersions = p.getTargetVersions().deepCopy();
         executionVersion = p.getExecutionVersion();
+        createdAt = p.getCreatedAt();
     }
 
     /** The permit has a private constructor owned by the confirmation service. */
@@ -36,4 +39,5 @@ public final class AuthorizedAction {
     public JsonNode getPayload() { return payload.deepCopy(); }
     public JsonNode getTargetVersions() { return targetVersions.deepCopy(); }
     public int getExecutionVersion() { return executionVersion; }
+    public OffsetDateTime getCreatedAt() { return createdAt; }
 }

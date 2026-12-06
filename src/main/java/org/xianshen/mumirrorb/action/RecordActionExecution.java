@@ -78,6 +78,8 @@ final class RecordActionExecution {
             dto.setContent(draft.getRawContent());
             dto.setCorrectionOfRecordId(correctionOfId);
             var created = owner.records.create(dto, action.getUserId());
+            stampWrittenAt(created.getId(), action);
+            owner.publishRecordConfirmed(created.getId(), action.getUserId());
             ObjectNode saved = owner.json.createObjectNode().put("recordId", created.getId()).put("savedOnly", true);
             saved.put("outcome", "SAVED_ONLY_FALLBACK");
             return ActionExecution.applied(saved);
@@ -90,6 +92,7 @@ final class RecordActionExecution {
             dto.setCorrectionOfRecordId(correctionOfId);
             var created = owner.records.create(dto, action.getUserId());
             record = owner.ownedSource(action.getUserId(), created.getId());
+            stampWrittenAt(record, action);
         } else {
             record = owner.recordMapper.selectOwnedForUpdate(action.getUserId(), sourceId);
             if (record == null) throw new BusinessException(4041, "记录不存在或已删除");
@@ -142,6 +145,7 @@ final class RecordActionExecution {
         var confirmed = owner.records.confirmReview(record.getId(), action.getUserId(), approvedMemory, approvedTodos,
                 owner.resolutions(payload), action.getActionId(), action.getExecutionVersion(),
                 growthAdjustments, (long) draft.getAxesVersion());
+        owner.publishRecordConfirmed(record.getId(), action.getUserId());
         ObjectNode result = owner.json.createObjectNode().put("recordId", record.getId()).put("reviewed", true)
                 .put("memorySelections", approvedMemory.size()).put("memoryState", confirmed.getMemoryState().name());
         int confirmedResolutions = (int) owner.resolutions(payload).stream().filter(r -> "confirmed".equalsIgnoreCase(r.getAction())).count();
@@ -152,5 +156,24 @@ final class RecordActionExecution {
             if (draft.getIndexPolicyVersion() == 0) return ActionExecution.executing(result);
         }
         return ActionExecution.applied(result.put("outcome", "APPLIED"));
+    }
+
+    /**
+     * A record confirmed later keeps the time the draft was written, so the diary
+     * stays on the day the user wrote it instead of the day they pressed save.
+     */
+    private void stampWrittenAt(Record record, AuthorizedAction action) {
+        OffsetDateTime written = action.getCreatedAt();
+        if (written != null && written.isBefore(OffsetDateTime.now())) record.setCreatedAt(written);
+    }
+
+    /** Patch only the timestamp for a freshly created record, without refetching it. */
+    private void stampWrittenAt(Long recordId, AuthorizedAction action) {
+        OffsetDateTime written = action.getCreatedAt();
+        if (written == null || !written.isBefore(OffsetDateTime.now())) return;
+        Record patch = new Record();
+        patch.setId(recordId);
+        patch.setCreatedAt(written);
+        owner.recordMapper.updateById(patch);
     }
 }

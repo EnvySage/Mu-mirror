@@ -51,6 +51,14 @@ public class RecordActionHandler implements ActionHandler {
     @org.springframework.beans.factory.annotation.Autowired protected org.xianshen.mumirrorb.service.GrowthService growthService;
     @org.springframework.beans.factory.annotation.Autowired(required=false)
     protected org.xianshen.mumirrorb.achievement.AchievementActivity achievementActivity;
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    protected org.springframework.context.ApplicationEventPublisher events;
+
+    /** A confirmed record may belong to an earlier day whose summary already ran. */
+    protected void publishRecordConfirmed(Long recordId, UUID userId) {
+        if (events != null) events.publishEvent(
+                new org.xianshen.mumirrorb.summary.RecordConfirmedEvent(userId, recordId));
+    }
 
     @Override public Set<String> kinds() {
         return recordActionPreparation.kinds();
