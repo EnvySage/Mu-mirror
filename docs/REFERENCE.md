@@ -8,6 +8,8 @@
 
 以下路径使用 `/api` 前缀和当前登录身份。业务日期为北京时间。
 
+登录 Token 默认 24 小时。任何带 Token 的请求如果剩余有效期不足 12 小时，后端在响应头 `X-Mirror-Token` 和 `X-Mirror-Token-Expires-In` 返回续签 Token；前端写入本地并在后续请求和流式对话中使用。因此只要持续使用，会话会滑动延长；连续 24 小时没有任何请求才需要重新登录。窗口由 `jwt.renew-before-ms`（默认 `43200000`）控制。
+
 | 方法与路径 | 参数与结果 |
 | --- | --- |
 | `GET /discipline/days/{date}` | `today` 或 ISO 日历日期。返回 `date`、当前日 `today`、`editable`、`completed`、`total` 和 `items`。超过当前日返回 400。无任务返回空清单。 |

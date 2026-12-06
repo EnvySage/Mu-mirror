@@ -23,6 +23,10 @@ public class JwtUtils {
     @Value("${jwt.expiration}")
     private Long expiration;
 
+    /** 剩余有效期低于该值时，在响应头下发新 Token（默认 12 小时）。 */
+    @Value("${jwt.renew-before-ms:43200000}")
+    private Long renewBeforeMs;
+
     /**
      * 生成 JWT Token
      */
@@ -43,6 +47,23 @@ public class JwtUtils {
     /**
      * 解析 JWT Token
      */
+    /** Returns a fresh token when the current one is close to expiry, else null. */
+    public String refreshIfNeeded(String token) {
+        try {
+            Claims claims = parseToken(token);
+            long remaining = claims.getExpiration().getTime() - System.currentTimeMillis();
+            if (remaining <= 0 || remaining > renewBeforeMs) return null;
+            return generateToken(claims.get("userId", String.class), claims.getSubject());
+        } catch (Exception error) {
+            return null;
+        }
+    }
+
+    /** Token lifetime in seconds, exposed with a renewed token. */
+    public long getExpirationSeconds() {
+        return expiration == null ? 0 : expiration / 1000;
+    }
+
     public Claims parseToken(String token) {
         return Jwts.parser()
                 .verifyWith(getSigningKey())
