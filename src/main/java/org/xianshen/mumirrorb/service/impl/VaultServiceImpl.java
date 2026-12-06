@@ -200,6 +200,7 @@ public class VaultServiceImpl implements VaultService {
         List<VaultItemVO> result = new ArrayList<>(items.size());
         var diaryRecords = new LinkedHashSet<Long>();
         for (VaultItem item : items) {
+            if (isDiary(item) && item.getDiarySavedAt() == null) continue;
             if ((prefix == null || item.getMime().startsWith(prefix))
                     && (category == null || category.isBlank() || category.equalsIgnoreCase(item.getCategory()))) {
                 VaultItemVO view = toVO(item, used, null);
